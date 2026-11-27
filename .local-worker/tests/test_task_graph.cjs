@@ -6,6 +6,56 @@ const project = 'E:\\graph-fixture';
 const stage = (id, deps = [], more = {}) => ({id, title:id, depends_on:deps, status:'pending', ...more});
 const goal = stages => ({id:'g', project, stages});
 
+test('backdrop clicks close the dialog and restore focus', () => {
+  let restoredFocus = 0;
+  const listeners = {};
+  const dialog = {
+    open: false,
+    setAttribute() {},
+    querySelector: () => ({addEventListener() {}}),
+    closest: () => null,
+    getBoundingClientRect: () => ({left: 10, right: 30, top: 10, bottom: 30}),
+    addEventListener(type, listener) { listeners[type] = listener; },
+    showModal() { this.open = true; },
+    close() { this.open = false; listeners.close(); }
+  };
+  const document = {
+    body: {appendChild() {}},
+    createElement: () => dialog,
+    activeElement: {isConnected: true, focus() { restoredFocus++; }}
+  };
+  const {readFileSync} = require('node:fs');
+  const {runInNewContext} = require('node:vm');
+  const source = require.resolve('../panel/task-graph.js');
+  const sandbox = {document, requestAnimationFrame: () => 1, cancelAnimationFrame() {}};
+  runInNewContext(readFileSync(source, 'utf8'), sandbox, {filename: source});
+  const widget = sandbox.ModelDeskTaskGraph.create({
+    getView: () => ({mode: 'project', project: 'fixture'}),
+    getData: () => ({tree: {goals: []}})
+  });
+  const click = (target, clientX, clientY) => listeners.click({target, clientX, clientY});
+
+  assert.equal(widget.open(), true);
+  click(dialog, 20, 20);
+  click(dialog, 10, 30);
+  click({closest: () => null}, 9, 20);
+  assert.equal(dialog.open, true);
+  assert.equal(restoredFocus, 0);
+
+  for (const [x, y] of [[9, 20], [31, 20], [20, 9], [20, 31]]) {
+    assert.equal(widget.open(), true);
+    click(dialog, x, y);
+    assert.equal(dialog.open, false);
+  }
+  assert.equal(restoredFocus, 4);
+
+  widget.open();
+  click({closest: selector => selector === '.tg-close' ? {} : null}, 20, 20);
+  assert.equal(dialog.open, false);
+  assert.equal(restoredFocus, 5);
+});
+
+
 test('diamond depends only on explicit dependencies, never ordinal or timestamps', () => {
   const data = goal([stage('end',['a','b']),stage('b',['start']),stage('start'),stage('a',['start'])]);
   const before = JSON.stringify(data), graph = ui.buildGraph(data);

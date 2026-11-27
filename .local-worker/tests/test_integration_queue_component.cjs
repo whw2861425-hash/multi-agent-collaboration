@@ -1,6 +1,56 @@
 'use strict';
 const test=require('node:test');const assert=require('node:assert/strict');
 const component=require('../panel/integration-queue.js');const {detailMarkup}=component._test;
+
+test('backdrop clicks close the dialog and restore focus', () => {
+  let restoredFocus = 0;
+  const listeners = {};
+  const dialog = {
+    open: false,
+    setAttribute() {},
+    querySelector: () => ({addEventListener() {}}),
+    closest: () => null,
+    getBoundingClientRect: () => ({left: 10, right: 30, top: 10, bottom: 30}),
+    addEventListener(type, listener) { listeners[type] = listener; },
+    showModal() { this.open = true; },
+    close() { this.open = false; listeners.close(); }
+  };
+  const document = {
+    body: {appendChild() {}},
+    createElement: () => dialog,
+    activeElement: {isConnected: true, focus() { restoredFocus++; }}
+  };
+  const {readFileSync} = require('node:fs');
+  const {runInNewContext} = require('node:vm');
+  const source = require.resolve('../panel/integration-queue.js');
+  const sandbox = {document};
+  runInNewContext(readFileSync(source, 'utf8'), sandbox, {filename: source});
+  const widget = sandbox.ModelDeskIntegrationQueue.create({
+    getView: () => ({mode: 'project', project: 'fixture'}),
+    getData: () => ({available: true})
+  });
+  const click = (target, clientX, clientY) => listeners.click({target, clientX, clientY});
+
+  assert.equal(widget.open(), true);
+  click(dialog, 20, 20);
+  click(dialog, 10, 30);
+  click({closest: () => null}, 9, 20);
+  assert.equal(dialog.open, true);
+  assert.equal(restoredFocus, 0);
+
+  for (const [x, y] of [[9, 20], [31, 20], [20, 9], [20, 31]]) {
+    assert.equal(widget.open(), true);
+    click(dialog, x, y);
+    assert.equal(dialog.open, false);
+  }
+  assert.equal(restoredFocus, 4);
+
+  widget.open();
+  click({closest: selector => selector === '.iq-close' ? {} : null}, 20, 20);
+  assert.equal(dialog.open, false);
+  assert.equal(restoredFocus, 5);
+});
+
 const row={name:'queued',project:'E:\\fixture',task_ids:['one'],commits:{one:'a'.repeat(40)},accepted:false,
   queue:{schema:1,state:'queued',check_commands:[['node','--test']],requires_authority:false},checks:[]};
 test('a queued record has no successful check or acceptance claims',()=>{

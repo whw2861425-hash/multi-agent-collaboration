@@ -194,6 +194,13 @@
       scheduleDraw();
     }
     dialog.addEventListener('click', event => {
+      if (event.target === dialog) {
+        const box = dialog.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
+          dialog.close();
+          return;
+        }
+      }
       if (event.target.closest('.tg-close')) {dialog.close(); return;}
       const integration=event.target.closest('[data-tg-integration]');
       if(integration){const name=integration.dataset.tgIntegration;dialog.close();onIntegration(name);return;}

@@ -80,6 +80,13 @@
       finally{if(button.isConnected)button.disabled=false;}
     }
     dialog.addEventListener('click',event=>{
+      if(event.target===dialog){
+        const box=dialog.getBoundingClientRect();
+        if(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom){
+          dialog.close();
+          return;
+        }
+      }
       if(event.target.closest('.iq-close')){dialog.close();return;}
       const row=event.target.closest('[data-iq-name]');
       if(row){selected=row.dataset.iqName;loadedVersion='';render();return;}

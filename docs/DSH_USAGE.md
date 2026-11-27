@@ -1,6 +1,6 @@
 # DSH 安装与使用
 
-更新于 2026-11-03。本指南描述当前入口；开发历史另见 [实现记录](DSH_BRAIN_PLUGIN.md)，版本与交付边界见 [发布说明](DSH_RELEASE.md)。也可将 [Agent 安装指南](AGENT_INSTALL.md) 交给自己的 Agent 执行。
+更新于 2026-11-27。本指南描述当前入口；开发历史另见 [实现记录](DSH_BRAIN_PLUGIN.md)，版本与交付边界见 [发布说明](DSH_RELEASE.md)。也可将 [Agent 安装指南](AGENT_INSTALL.md) 交给自己的 Agent 执行。
 
 ## 适用版本
 
