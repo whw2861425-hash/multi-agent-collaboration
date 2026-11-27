@@ -646,8 +646,13 @@ async function api(path, body, view=projectView) {
     const credential=await refreshBrowserSession(rejectedToken);checkView();
     response=await send(credential);data=await response.json();checkView();
   }
-  if (!response.ok) throw new Error(window.modelDeskHost&&sessionRejected(response,data)?
-    '插件连接认证尚未恢复，请重新打开模型工作台。':data.error||`请求失败：${response.status}`);
+  if (!response.ok) {
+    const error = new Error(window.modelDeskHost&&sessionRejected(response,data)?
+      '插件连接认证尚未恢复，请重新打开模型工作台。':data.error||`请求失败：${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 function toast(message, error=false) {
@@ -1538,21 +1543,249 @@ function taskFields(){
   $('task-project').required=true;$('task-files').required=editing&&($('task-write-scope')?.value==='declared_files'||control.value==='aider');
   updateTaskAgentHint();
 }
+const TASK_TEMPLATES={
+  investigate:{
+    id:'investigate',label:'只读调查',kind:'chat',category:'analysis',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:1,write_scope:null,
+    title:'只读调查',
+    prompt:'请只读调查以下问题，不得修改任何项目文件：\n1. 调查目标与范围：\n2. 需要核对的代码位置、调用链路或配置依据：\n3. 期望输出：给出明确结论、相关文件路径与行号依据，以及未确认事项。',
+  },
+  code_edit:{
+    id:'code_edit',label:'代码修改',kind:'edit',category:'code_small',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:3,write_scope:'',
+    title:'代码修改',
+    prompt:'请完成以下改动并保持无关行为不变：\n1. 修改目标：\n2. 必须保留的现有行为与权限边界：\n3. 自测与验收条件：报告实际修改文件与离线检查结果（独立验收由主脑/人工完成）。',
+  },
+  testing:{
+    id:'testing',label:'测试',kind:'edit',category:'tests',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:3,write_scope:'',
+    title:'补充与运行测试',
+    prompt:'请补充或运行以下离线测试，不得调用真实模型或修改无关功能：\n1. 需要覆盖的正常调用与失败分支：\n2. 隔离与约束：仅使用临时目录和 mock，不写入工作台记录或自行 Git 提交。\n3. 期望输出：列出测试文件、离线检查命令与通过/失败详情。',
+  },
+};
+const AGENT_SOURCE_TEXT={explicit:'本次显式指定',model:'模型默认',global:'全局默认',parent:'沿用原任务',invalid:'配置无效'};
+let taskTemplateState={active:null,appliedTitle:'',appliedPrompt:'',dirtyTitle:false,dirtyPrompt:false,dirtyFiles:false,userPinnedReadOnly:false,dirtyWriteScope:false,dirtyCategory:false,dirtyComplexity:false,dirtyCalls:false};
+
+function resetTaskTemplateState(parent=null){
+  taskTemplateState={
+    active:null,
+    appliedTitle:parent?($('task-title')?.value||''):'',
+    appliedPrompt:'',
+    dirtyTitle:!!parent,
+    dirtyPrompt:false,
+    dirtyFiles:!!(parent&&(parent.files||[]).length),
+    userPinnedReadOnly:!!(parent&&(parent.kind||'chat')==='chat'),
+    dirtyWriteScope:!!parent,
+    dirtyCategory:false,
+    dirtyComplexity:false,
+    dirtyCalls:false,
+  };
+  const status=$('task-template-status');
+  if(status){
+    status.textContent=parent
+      ?`当前为续接原任务（已锁定 ${parent.kind==='chat'?'只读咨询 / 分析':'修改项目文件'}、原模型、执行 Agent、文件清单与权限）。任务模板适用于新任务。`
+      :'套用模板后仍可任意调整下方字段；你改过的提示词、文件清单、权限与续接条件不会被静默覆盖或放宽。';
+  }
+  renderTaskTemplateControls();
+}
+
+function renderTaskTemplateControls(){
+  const container=$('task-templates');
+  if(!container)return;
+  container.querySelectorAll('[data-task-template]').forEach(button=>{
+    const id=button.dataset.taskTemplate;
+    const lockedOut=!!continuingTask;
+    button.disabled=lockedOut;
+    button.setAttribute('aria-pressed',taskTemplateState.active===id?'true':'false');
+    button.classList.toggle('active',taskTemplateState.active===id);
+    if(lockedOut)button.title='任务模板用于新任务，续接保留原任务设置';
+    else button.removeAttribute('title');
+  });
+}
+
+function setRoutePreviewIdle(message='预览只用于判断，不调用模型、不派发；实际发送前会再次检查。'){
+  const box=$('route-preview');
+  if(!box)return;
+  box.dataset.state='idle';
+  box.innerHTML=`<p class="field-hint route-preview-idle">${escapeText(message)}</p>`;
+}
+
+function markRoutePreviewStale(message='任务条件已变化，请重新点击“预览选择 · 不调用模型”核对最新路由与权限。'){
+  const box=$('route-preview');
+  if(!box||box.dataset.state==='idle')return;
+  setRoutePreviewIdle(message);
+}
+
+function applyTaskTemplate(templateId){
+  const tpl=TASK_TEMPLATES[templateId];
+  if(!tpl||continuingTask)return;
+  const preserved=[];
+  const currentKind=$('task-kind').value;
+  let effectiveKind=currentKind;
+  if(tpl.kind==='edit'&&currentKind==='chat'&&taskTemplateState.userPinnedReadOnly){
+    preserved.push('你已手动选择的只读类型（chat），未自动放宽为修改文件（edit）');
+  }else{
+    $('task-kind').value=tpl.kind;
+    effectiveKind=tpl.kind;
+  }
+  const writeScopeEl=$('task-write-scope');
+  if(writeScopeEl){
+    if(writeScopeEl.value==='declared_files'){
+      preserved.push('你已设置的文件约束（仅允许修改指定文件），未放宽');
+    }else if(taskTemplateState.dirtyWriteScope){
+      preserved.push('你已修改的权限设置');
+    }
+  }
+  if(Boolean($('task-files')?.value.trim())||taskTemplateState.dirtyFiles){
+    preserved.push('已填写的文件清单');
+  }
+  const promptEl=$('task-prompt');
+  const currentPrompt=promptEl.value;
+  const promptModified=Boolean(currentPrompt.trim())&&(taskTemplateState.dirtyPrompt||currentPrompt!==taskTemplateState.appliedPrompt);
+  if(promptModified){
+    preserved.push('你修改过的提示词');
+  }else{
+    promptEl.value=tpl.prompt;
+    taskTemplateState.appliedPrompt=tpl.prompt;
+    taskTemplateState.dirtyPrompt=false;
+  }
+  const titleEl=$('task-title');
+  const currentTitle=titleEl.value;
+  const titleModified=Boolean(currentTitle.trim())&&(taskTemplateState.dirtyTitle||currentTitle!==taskTemplateState.appliedTitle);
+  if(!titleModified){
+    titleEl.value=tpl.title;
+    taskTemplateState.appliedTitle=tpl.title;
+    taskTemplateState.dirtyTitle=false;
+  }
+  if(effectiveKind===tpl.kind){
+    if(!taskTemplateState.dirtyCategory)$('task-category').value=tpl.category;
+    if(!taskTemplateState.dirtyComplexity)$('task-complexity').value=tpl.complexity;
+    if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=tpl.expected_calls;
+  }else if(effectiveKind==='chat'){
+    if(!taskTemplateState.dirtyCategory)$('task-category').value='analysis';
+    if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=1;
+  }
+  if(!$('task-project').value&&projectView.mode==='project'){
+    $('task-project').value=projectView.project;
+  }
+  taskTemplateState.active=tpl.id;
+  taskFields();
+  updateTaskOutputHint();
+  markRoutePreviewStale('已套用模板，请重新点击“预览选择 · 不调用模型”核对最新候选与权限。');
+  renderTaskTemplateControls();
+  const status=$('task-template-status');
+  if(status){
+    status.textContent=preserved.length
+      ?`已套用「${tpl.label}」模板（可继续调整）；已保留${preserved.join('、')}，未覆盖或放宽。`
+      :`已套用「${tpl.label}」模板；下方提示词、文件清单、权限与路由参数均可继续调整。`;
+  }
+}
+
+function renderRoutePreview(route, isError=false, fallbackError=''){
+  const box=$('route-preview');
+  if(!box)return;
+  const data=route&&typeof route==='object'?route:null;
+  const selected=Boolean(!isError&&data&&(data.selected!==false&&data.ok!==false&&data.model_id));
+  box.dataset.state=selected?'ok':'error';
+  const mode=data?.mode||$('task-route')?.value||'manual';
+  const binding=data?.binding||null;
+  const modeLabel=binding?.source==='continuation'?'续接原任务 · 保持原绑定':binding?.source==='rework'?'整改任务 · 保持原绑定':mode==='manual'||binding?.manual?'手动指定 · 保持原绑定':'自动路由';
+  const matchedModel=data?.model_id?state.models.find(m=>m.id===data.model_id):null;
+  const resolved=data?.resolved||(selected?{
+    model_id:data.model_id,
+    model_name:data.model_name||matchedModel?.name||data.model_id,
+    model:data.model||matchedModel?.model||'',
+    provider:data.provider||matchedModel?.provider||'',
+    engine:data.engine,
+    agent_label:data.agent_label||engineNames[data.engine]||data.engine||'',
+    agent_source:data.agent_source,
+    agent_source_label:AGENT_SOURCE_TEXT[data.agent_source]||data.agent_source||'',
+  }:null);
+  const headline=selected
+    ?(data.reason||'已选中候选模型')
+    :(data?.no_candidate_reason||data?.reason||fallbackError||'没有可用候选模型');
+
+  let resolvedMarkup='';
+  if(selected&&resolved){
+    const providerText=resolved.provider?(providerNames[resolved.provider]||resolved.provider):'';
+    const costText=data.estimated_cost_cny===null||data.estimated_cost_cny===undefined
+      ?'原生账户额度 · 费用未知'
+      :`预计 ${money(data.estimated_cost_cny)}`;
+    resolvedMarkup=`<div class="rp-grid">
+      <div class="rp-fact"><span class="label">实际解析模型</span><strong>${escapeText(resolved.model_name||resolved.model_id)}</strong>${resolved.model?`<code>${escapeText(resolved.model)}</code>`:''}${providerText?`<small>${escapeText(providerText)}</small>`:''}</div>
+      <div class="rp-fact"><span class="label">实际执行 Agent</span><strong>${escapeText(resolved.agent_label||resolved.engine||'未解析')}</strong>${resolved.agent_source_label?`<small>${escapeText(resolved.agent_source_label)}</small>`:''}</div>
+      <div class="rp-fact"><span class="label">范围与预测</span><strong>${escapeText(data.model_scope?.label||scopeLabel())}</strong><small>${escapeText(costText)}</small></div>
+      ${binding?.note?`<div class="rp-fact"><span class="label">绑定语义</span><strong>${binding.preserved?'保持原绑定':'自动选择'}</strong><small>${escapeText(binding.note)}</small></div>`:''}
+    </div>`;
+  }else if(binding?.manual||data?.model_scope?.label){
+    const boundModel=binding?.model_id?state.models.find(m=>m.id===binding.model_id):null;
+    const boundName=boundModel?.name||binding?.model_id||'';
+    resolvedMarkup=`<div class="rp-grid">
+      ${binding?.manual?`<div class="rp-fact"><span class="label">原绑定保持</span><strong>${escapeText(boundName||'未指定模型')}${binding.engine?` · ${escapeText(engineNames[binding.engine]||binding.engine)}`:''}</strong><small>${escapeText(binding.note||'手动指定不会自动替换其他模型或执行 Agent')}</small></div>`:''}
+      ${data?.model_scope?.label?`<div class="rp-fact"><span class="label">执行模型范围</span><strong>${escapeText(data.model_scope.label)}</strong><small>${escapeText(data.model_scope.note||'')}</small></div>`:''}
+    </div>`;
+  }
+
+  const access=data?.task_access||null;
+  const accessMarkup=access?`<div class="rp-section rp-access">
+    <div class="rp-section-title"><span>任务访问权限</span>${access.inherited?'<span class="badge queued">沿用原任务快照</span>':''}</div>
+    <p class="rp-access-summary">${escapeText(access.summary||'')}</p>
+    <div class="rp-access-meta"><span>类型：${escapeText(access.kind_label||access.kind||'—')}</span><span>写入范围：${escapeText(access.write_scope_label||access.write_scope||'—')}</span><span>有效权限：${escapeText(access.effective_access_label||access.effective_access||'—')}${access.access_mode_source_label?`（${escapeText(access.access_mode_source_label)}）`:''}</span>${access.sandbox_mode?`<span>保护/沙箱：<code>${escapeText(access.sandbox_mode)}</code></span>`:''}</div>
+    ${access.note?`<p class="rp-note">${escapeText(access.note)}</p>`:''}
+  </div>`:'';
+
+  const warnings=Array.isArray(data?.warnings)?data.warnings.filter(Boolean):[];
+  const warningsMarkup=warnings.length?`<div class="rp-section rp-warnings"><div class="rp-section-title"><span>注意事项</span></div><ul>${warnings.map(item=>`<li>${escapeText(item)}</li>`).join('')}</ul></div>`:'';
+
+  let candidateRows=Array.isArray(data?.candidates)?data.candidates:[];
+  if(!candidateRows.length&&Array.isArray(data?.excluded)&&data.excluded.length){
+    candidateRows=data.excluded.map(item=>({
+      model_id:item.model_id,model_name:item.model_name||item.model_id,model:'',
+      engine:null,agent_label:'未解析',agent_source_label:'',
+      eligible:false,selected:false,status:'excluded',status_label:'已排除',reason:item.reason||'',warnings:[],
+    }));
+  }
+  const candidatesMarkup=candidateRows.length?`<div class="rp-section rp-candidates">
+    <div class="rp-section-title"><span>相关候选评估（${candidateRows.length} 个）</span></div>
+    <ul class="rp-candidate-list">${candidateRows.map(item=>{
+      const stateClass=item.status==='selected'?'is-selected':item.status==='eligible'?'is-eligible':'is-excluded';
+      const badgeTone=item.status==='selected'?'online':item.status==='eligible'?'queued':'failed';
+      const badgeLabel=item.status_label||(item.selected?'已选中':item.eligible?'可选（未排第一）':'已排除');
+      const agentText=item.agent_label&&item.agent_label!=='未解析'
+        ?`${item.agent_label}${item.agent_source_label?`（${item.agent_source_label}）`:''}`
+        :'执行 Agent 未解析';
+      return `<li class="rp-candidate ${stateClass}">
+        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}</div>
+        <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
+      </li>`;
+    }).join('')}</ul>
+  </div>`:(!selected?`<div class="rp-section rp-candidates"><p class="rp-note">当前没有可评估的相关候选；具体原因见上方选择结果。</p></div>`:'');
+
+  const footNote=data?.note||'仅本地只读预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用；实际派发前会再次校验。';
+  box.innerHTML=`<div class="rp-card ${selected?'is-ok':'is-error'}">
+    <div class="rp-head">${badge(selected?'online':'failed',selected?'已选中':'未选中 · 无可用候选')}<span class="rp-mode">${escapeText(modeLabel)}</span></div>
+    <p class="rp-reason">${escapeText(headline)}</p>
+    ${resolvedMarkup}${accessMarkup}${warningsMarkup}${candidatesMarkup}
+    <p class="rp-foot">${escapeText(footNote)}</p>
+  </div>`;
+}
+
 function routeFields(){
   const automatic=$('task-route').value==='auto';$('task-model-field').hidden=automatic;$('task-model').required=!automatic;
   $('task-engine').disabled=!!continuingTask;
   if(automatic&&!['model_default',...agentIds()].includes($('task-engine').value))$('task-engine').value='model_default';
-  $('route-preview').textContent='预览只用于判断，实际发送前会再次检查。';taskFields();updateTaskOutputHint();
+  setRoutePreviewIdle();taskFields();updateTaskOutputHint();
 }
 function taskBody(){
+  const editing=$('task-kind').value==='edit';
   const body={model_id:$('task-model').value,route_mode:$('task-route').value,kind:$('task-kind').value,title:$('task-title').value.trim(),prompt:$('task-prompt').value,
-    project:$('task-project').value.trim(),files:$('task-files').value.split(/\r?\n/).map(f=>f.trim()).filter(Boolean),test_command:$('task-test').disabled?'':$('task-test').value,timeout:Number($('task-timeout').value),continue_task:continuingTask?.id,
+    project:$('task-project').value.trim(),files:$('task-files').value.split(/\r?\n/).map(f=>f.trim()).filter(Boolean),test_command:!editing||$('task-test').disabled?'':$('task-test').value,timeout:Number($('task-timeout').value),continue_task:continuingTask?.id,
     request_output_tokens:$('task-request-output').disabled||$('task-request-output').value===''?null:Number($('task-request-output').value),
     routing:{category:$('task-category').value,complexity:$('task-complexity').value,input_tokens:Number($('task-input-estimate').value),output_tokens:Number($('task-output-estimate').value),expected_calls:Number($('task-calls-estimate').value)}};
   // "使用模型默认" must omit the field so the backend resolves the final
   // model's preference; sending the current global value would be a fake
   // explicit override.  A continuation is pinned by the server to its parent.
-  const native=body.route_mode!=='auto'&&['workbuddy','zcode','codex'].includes(state.models.find(m=>m.id===body.model_id)?.provider);
+  const native=body.route_mode!=='auto'&&nativeAccounts.includes(state.models.find(m=>m.id===body.model_id)?.provider);
   if(native){body.request_output_tokens=null;}
   const engine=$('task-engine').value;
   const writeScope=$('task-write-scope')?.value;
@@ -1586,10 +1819,25 @@ function openTask(parent=null) {
   }
   for(const id of ['task-model','task-kind','task-engine','task-project','task-files','task-request-output'])$(id).disabled=!!parent;
   $('task-session-hint').textContent=parent?.engine==='zcode'?'使用带交接的新 ZCode 会话，保留原模型、思考强度、项目、权限与文件范围；不直接复用原生旧会话。':parent?`继续同一 ${engineNames[parent.engine]||parent.engine} 会话，保留原任务 Agent/模型/项目；任务结束后可以继续追问。`:'默认按所选模型的默认 Agent 新建独立会话；任务结束后可以继续追问。';
+  resetTaskTemplateState(parent);
   routeFields();updateTaskOutputHint();showDialogModal($('task-dialog'));
 }
 $('add-model').onclick=()=>openModel();$('add-model-small').onclick=()=>openModel();$('new-task').onclick=()=>openTask();
-if($('task-write-scope'))$('task-write-scope').onchange=()=>taskFields();
+if($('task-write-scope'))$('task-write-scope').onchange=()=>{taskTemplateState.dirtyWriteScope=true;taskFields();markRoutePreviewStale();};
+if($('task-templates'))$('task-templates').addEventListener('click',event=>{
+  const button=event.target?.closest?.('[data-task-template]');
+  if(!button||button.disabled)return;
+  applyTaskTemplate(button.dataset.taskTemplate);
+});
+if($('task-prompt'))$('task-prompt').addEventListener('input',()=>{taskTemplateState.dirtyPrompt=$('task-prompt').value!==taskTemplateState.appliedPrompt;});
+if($('task-title'))$('task-title').addEventListener('input',()=>{taskTemplateState.dirtyTitle=$('task-title').value!==taskTemplateState.appliedTitle;});
+if($('task-files'))$('task-files').addEventListener('input',()=>{taskTemplateState.dirtyFiles=true;markRoutePreviewStale();});
+if($('task-category'))$('task-category').addEventListener('change',()=>{taskTemplateState.dirtyCategory=true;markRoutePreviewStale();});
+if($('task-complexity'))$('task-complexity').addEventListener('change',()=>{taskTemplateState.dirtyComplexity=true;markRoutePreviewStale();});
+if($('task-calls-estimate'))$('task-calls-estimate').addEventListener('input',()=>{taskTemplateState.dirtyCalls=true;markRoutePreviewStale();});
+for(const id of ['task-input-estimate','task-output-estimate','task-request-output','task-test','task-project']){
+  if($(id))$(id).addEventListener('input',()=>markRoutePreviewStale());
+}
 function renderAgentSettings(){
   const engine=$('agent-settings-agent').value,info=registeredAgents()[engine],schema=info?.configuration;
   const fields=schema?.model_fields||[],model=state.models.find(m=>m.id===$('agent-settings-model').value);
@@ -1697,10 +1945,10 @@ $('endpoint-preset-form').onsubmit=async event=>{
 document.querySelectorAll('.close-dialog').forEach(button=>button.onclick=()=>{const dialog=button.closest('dialog');if(dialog)dialog.close();});
 setupEndpointCards();
 document.querySelectorAll('[data-filter]').forEach(button=>button.onclick=()=>{taskFilter=button.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b===button));renderTasks();});
-$('task-kind').onchange=()=>{if(!$('task-project').value&&projectView.mode==='project')$('task-project').value=projectView.project;$('task-category').value=$('task-kind').value==='edit'?'code_small':'analysis';$('task-calls-estimate').value=$('task-kind').value==='edit'?3:1;taskFields();};
+$('task-kind').onchange=()=>{taskTemplateState.userPinnedReadOnly=$('task-kind').value==='chat';if(!$('task-project').value&&projectView.mode==='project')$('task-project').value=projectView.project;if(!taskTemplateState.dirtyCategory)$('task-category').value=$('task-kind').value==='edit'?'code_small':'analysis';if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=$('task-kind').value==='edit'?3:1;taskFields();markRoutePreviewStale();};
 $('task-route').onchange=routeFields;
-$('preview-route').onclick=async()=>{const button=$('preview-route');button.disabled=true;try{const route=await api('/api/route-preview',taskBody());const model=state.models.find(m=>m.id===route.model_id);$('route-preview').textContent=`${model?.name||route.model_id}：${route.reason}${route.excluded?.length?'；其他模型：'+route.excluded.map(m=>m.model_name+' '+m.reason).join('；'):''}`;}catch(error){$('route-preview').textContent=error.message;}finally{button.disabled=false;}};
-$('task-engine').onchange=taskFields;
+$('preview-route').onclick=async()=>{const button=$('preview-route');button.disabled=true;try{const route=await api('/api/route-preview',taskBody());renderRoutePreview(route,false);}catch(error){renderRoutePreview(error?.data?.preview||null,true,error.message);}finally{button.disabled=false;}};
+$('task-engine').onchange=()=>{taskFields();markRoutePreviewStale();};
 $('model-enabled').onchange=()=>{if(!$('model-enabled').checked)$('model-default').checked=false;};
 $('model-provider').onchange=()=>{
   const provider=$('model-provider').value;
@@ -1769,7 +2017,7 @@ function workflowDirtyHint(){const hint=$('workflow-save-status');if(hint){const
 $('workflow-form').addEventListener('input',workflowDirtyHint);
 $('workflow-scope').onchange=()=>{$('workflow-scope-hint').textContent=scopeHintText($('workflow-scope').value);workflowDirtyHint();};
 $('workflow-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/api/workflow',{model_scope:$('workflow-scope').value,paid_allowed:$('workflow-paid').checked,enforce_paid_budget:$('workflow-enforce-budget').checked,enforce_model_call_limit:$('workflow-enforce-calls').checked,task_budget_cny:Number($('workflow-task-budget').value),daily_budget_cny:Number($('workflow-daily-budget').value),max_model_calls:Number($('workflow-max-calls').value),max_parallel_tasks:Number($('workflow-max-parallel').value)});$('workflow-dialog').close();toast('执行模型范围与预算限制已保存；执行中的任务不受影响，排队任务在启动前按新范围检查');await refresh();}catch(error){$('workflow-form-error').textContent=error.message;}finally{button.disabled=false;}};
-$('task-model').onchange=()=>{updateTaskOutputHint();updateTaskAgentHint();};
+$('task-model').onchange=()=>{updateTaskOutputHint();updateTaskAgentHint();markRoutePreviewStale();};
 $('new-goal').onclick=()=>{if(projectView.mode==='unbound'){toast('请先选择项目目录',true);return;}$('goal-form').reset();$('goal-project').value=projectView.mode==='project'?projectView.project:'';$('goal-error').textContent='';showDialogModal($('goal-dialog'),$('new-goal'));};
 $('goal-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('goal-error').textContent='';try{await api('/api/goals',{title:$('goal-title').value.trim(),objective:$('goal-objective').value.trim(),project:$('goal-project').value.trim()});$('goal-dialog').close();toast('目标已创建');await refresh();}catch(error){$('goal-error').textContent=error.message;}finally{button.disabled=false;}};
 $('stage-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('stage-error').textContent='';try{

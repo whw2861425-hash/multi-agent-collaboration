@@ -73,6 +73,14 @@ class DispatchRefused(ValueError):
     """A proven refusal before task creation/queue submission, never mid-effect."""
 
 
+class RoutePreviewError(ValueError):
+    """Read-only route preview refusal carrying structured failure details."""
+
+    def __init__(self, message, preview=None):
+        super().__init__(message)
+        self.preview = preview if isinstance(preview, dict) else {}
+
+
 # Pool capacity is not execution permission: every attempt must first acquire
 # its entire resource bundle. The preserved default setting allows one task.
 EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="model-task")
@@ -1472,6 +1480,384 @@ def _clean_readonly_files(project_path, requested):
             raise ValueError("只读上下文文件需要是项目文件夹内已存在的文件：" + text)
         cleaned.append(text)
     return cleaned
+
+
+def preview_route(body, *, trusted=None, require_brain_agent=False):
+    """Shared read-only route preview for panel UI, CLI and brain hosts.
+
+    Reuses the exact routing, continuation/manual binding and permission
+    validation rules of ``submit_task``. Never calls a model, dispatches a task,
+    writes records, substitutes another model, retries or incurs charges.
+    """
+    if not isinstance(body, dict):
+        raise RoutePreviewError('路由预览参数需要是对象', {
+            'ok': False, 'selected': False, 'read_only': True, 'model_called': False, 'task_dispatched': False,
+            'mode': 'manual', 'reason': '路由预览参数需要是对象', 'no_candidate_reason': '路由预览参数需要是对象',
+            'resolved': None, 'binding': None, 'candidates': [], 'excluded': [], 'warnings': [], 'task_access': None,
+            'model_scope': None, 'note': '路由预览未选中可用候选；仅本地判断，未调用模型、未派发任务。',
+        })
+    body = dict(body)
+    mode = body.get('route_mode', 'manual')
+    kind = body.get('kind', 'chat')
+    continue_id = str(body.get('continue_task') or '').strip()
+    rework_id = str(body.get('rework_of') or '').strip()
+    settings = workflow_settings.snapshot()
+    scope_info = None
+    try:
+        scope_info = model_scope.describe(model_scope.normalize(settings.get('model_scope', model_scope.DEFAULT_SCOPE)))
+    except ValueError:
+        scope_info = None
+
+    binding = {
+        'mode': mode,
+        'manual': mode == 'manual',
+        'preserved': mode == 'manual',
+        'source': ('continuation' if continue_id else 'rework' if rework_id else
+                   ('explicit_model' if body.get('model_id') else 'default_model') if mode == 'manual' else 'auto_router'),
+        'model_id': body.get('model_id') or None,
+        'engine': None,
+        'parent_task_id': continue_id or rework_id or None,
+        'note': ('手动指定保持原绑定；不会自动替换为其他模型或执行 Agent'
+                 if mode == 'manual' else '自动路由按现有规则在已启用且符合条件的候选中选择'),
+    }
+
+    def fail(message, *, route_data=None, access_info=None, binding_info=None):
+        base = dict(route_data) if isinstance(route_data, dict) else {}
+        candidates = base.get('candidates') or []
+        excluded = list(base.get('excluded') or [])
+        if base.get('ok'):
+            candidates = [
+                {**item, 'selected': False, 'eligible': False, 'status': 'excluded',
+                 'status_label': '已排除', 'reason': message}
+                if item.get('selected') else item for item in candidates
+            ]
+            excluded.append({'model_id': base['model_id'], 'model_name': base['model_name'],
+                             'reason': message})
+        preview = {
+            'ok': False,
+            'selected': False,
+            'read_only': True,
+            'model_called': False,
+            'task_dispatched': False,
+            'mode': base.get('mode', mode),
+            'model_id': None,
+            'model_name': '',
+            'model': '',
+            'provider': '',
+            'engine': None,
+            'agent_source': None,
+            'agent_label': '',
+            'reason': message,
+            'no_candidate_reason': message,
+            'resolved': None,
+            'binding': binding_info or binding,
+            'candidates': candidates, 'excluded': excluded,
+            'warnings': base.get('warnings') if isinstance(base.get('warnings'), list) else [],
+            'task_access': access_info,
+            'model_scope': base.get('model_scope') or scope_info,
+            'note': '路由预览未选中可用候选；仅本地判断，未调用模型、未派发任务、未替换模型或自动重试。',
+        }
+        if 'requirements' in base:
+            preview['requirements'] = base['requirements']
+        raise RoutePreviewError(message, preview)
+
+    if kind not in {'chat', 'edit'}:
+        fail('任务类型不正确')
+    if endpoint_access.POLICY_FIELD in body:
+        fail('task_policy 由控制器生成；调用方请使用 write_scope')
+    try:
+        explicit_engine = execution_engines.requested_engine(body)
+    except ValueError as error:
+        fail(str(error))
+    if trusted is not None and explicit_engine is not None:
+        fail('主脑接口不能指定执行器；请使用模型已保存的默认 Agent')
+    binding['engine'] = explicit_engine
+    if continue_id and rework_id:
+        fail('整改不能同时作为手动续接')
+    if bool(body.get('reuse_session')) and not (rework_id or continue_id):
+        fail('reuse_session 只能用于整改或明确的续接')
+
+    rework_parent = None
+    parent = None
+    parent_bound = False
+    if rework_id:
+        rework_run = registry.task_dir(rework_id)
+        if not rework_run.is_dir():
+            fail('整改原任务不存在')
+        record = delegation_policy.load(rework_run)
+        if record is None:
+            fail('这个任务没有验收记录，不能派发整改')
+        if record.get('state') != delegation_policy.RETURNED:
+            fail('任务当前不是退回整改状态，不能派发整改')
+        if (record.get('rework') or {}).get('dispatched_task_id'):
+            fail('整改已经派发为任务 ' + str(record['rework']['dispatched_task_id']))
+        if body.get('route_mode') == 'auto':
+            fail('整改保持原模型，不能自动重新路由')
+        rework_parent = json.loads((rework_run / 'task.json').read_text(encoding='utf-8'))
+        owned, owner, parent_project = delegation_policy.brain_identity(rework_parent)
+        if trusted is not None and not owned:
+            fail('主脑接口不能收养没有主脑归属的旧任务；请创建新的主脑任务')
+        if owned:
+            if trusted is None:
+                fail('这是主脑任务；普通面板/CLI 不能续接或整改，也不会自动收养。请使用主脑接口')
+            if (not owner or owner != trusted.owner or
+                    (rework_parent.get('brain') or {}).get('binding_key') != trusted.binding_key or
+                    (parent_project and project_scope.project_key(parent_project) != trusted.project_key)):
+                fail('主脑任务属于另一个拥有者或项目；拒绝跨拥有者整改')
+        if explicit_engine is not None and explicit_engine != rework_parent.get('engine'):
+            fail('整改保持原执行 Agent；切换 Agent 请创建新任务')
+        for field in ('stage_id', 'goal_id'):
+            if body.get(field) and body.get(field) != rework_parent.get(field):
+                fail('整改不能更换原目标或阶段')
+        rework_routing = dict(rework_parent.get('route', {}).get('requirements', {}))
+        if isinstance(body.get('routing'), dict):
+            rework_routing.update(body['routing'])
+        rework_routing['acceptance'] = [criterion['text'] for criterion in record.get('criteria', [])]
+        body = {**body, 'engine': rework_parent.get('engine') or 'dsh',
+                'kind': rework_parent.get('kind') or 'edit',
+                'model_id': rework_parent['model_id'],
+                'project': rework_parent.get('project') or body.get('project') or '',
+                'files': rework_parent.get('files') or [],
+                'readonly_files': rework_parent.get('readonly_files') or [],
+                'route_mode': 'manual', 'routing': rework_routing,
+                'stage_id': rework_parent.get('stage_id'), 'goal_id': rework_parent.get('goal_id')}
+        kind = body['kind']
+        mode = 'manual'
+        parent_bound = True
+        binding = {
+            'mode': 'manual', 'manual': True, 'preserved': True, 'source': 'rework',
+            'model_id': rework_parent['model_id'], 'engine': body['engine'],
+            'parent_task_id': rework_parent.get('id'),
+            'note': '整改任务保持原模型、执行 Agent、文件清单与权限快照；不自动重新路由或放宽权限',
+        }
+        if body.get('reuse_session'):
+            continue_id = rework_id
+
+    routing_body = dict(body)
+    if continue_id:
+        parent_run = registry.task_dir(continue_id)
+        if not (parent_run / 'task.json').is_file():
+            fail('续接原任务不存在')
+        original = json.loads((parent_run / 'task.json').read_text(encoding='utf-8'))
+        owned, owner, parent_project = delegation_policy.brain_identity(original)
+        if trusted is not None and not owned:
+            fail('主脑接口不能收养没有主脑归属的旧任务；请创建新的主脑任务')
+        if owned:
+            if trusted is None:
+                fail('这是主脑任务；普通面板/CLI 不能续接，也不会自动收养。请使用主脑接口')
+            if (not owner or owner != trusted.owner or
+                    (original.get('brain') or {}).get('binding_key') != trusted.binding_key or
+                    (parent_project and project_scope.project_key(parent_project) != trusted.project_key)):
+                fail('主脑任务属于另一个拥有者或项目；拒绝跨拥有者续接')
+        if explicit_engine is not None and explicit_engine != original.get('engine'):
+            fail('继续会话不能切换执行 Agent；请创建新任务')
+        if body.get('route_mode') == 'auto':
+            fail('继续会话保持原模型；升级模型请创建新任务')
+        if not execution_engines.has_session(original) or original.get('status') in {'queued', 'running'}:
+            fail('请选择可继续的已结束执行任务；ZCode 需要正常完成且会话关闭已确认')
+        parent_engine = original.get('engine') or 'dsh'
+        if body.get('model_id') and body.get('model_id') != original.get('model_id'):
+            fail('继续会话需要保持原模型、执行器和任务类型')
+        if kind != original.get('kind'):
+            fail('继续会话需要保持原模型、执行器和任务类型')
+        if kind == 'edit':
+            if body.get('project'):
+                try:
+                    if str(Path(str(body['project'])).resolve()) != str(Path(str(original.get('project') or '')).resolve()):
+                        fail('继续会话需要保持原项目和文件范围')
+                except (OSError, ValueError):
+                    fail('继续会话需要保持原项目和文件范围')
+            if 'files' in body and list(body.get('files') or []) != list(original.get('files') or []):
+                fail('继续会话需要保持原项目和文件范围')
+        routing_body['route_mode'] = 'manual'
+        routing_body['model_id'] = original['model_id']
+        routing_body['engine'] = parent_engine
+        routing_body['project'] = original.get('project') or body.get('project') or ''
+        if kind == 'edit':
+            routing_body['files'] = list(original.get('files') or [])
+            inherited_ro = list(original.get('readonly_files') or [])
+            if 'readonly_files' in body and list(body.get('readonly_files') or []) != inherited_ro:
+                fail('继续会话保持原任务只读文件范围')
+            routing_body['readonly_files'] = inherited_ro
+        elif not (routing_body.get('readonly_files') or routing_body.get('files')):
+            inherited_ro = [str(name) for name in (original.get('readonly_files') or original.get('files') or []) if str(name).strip()]
+            routing_body['readonly_files'] = inherited_ro
+            routing_body['files'] = list(inherited_ro)
+        parent = original
+        mode = 'manual'
+        parent_bound = True
+        binding = {
+            'mode': 'manual', 'manual': True, 'preserved': True, 'source': 'continuation',
+            'model_id': original['model_id'], 'engine': parent_engine,
+            'parent_task_id': original.get('id'),
+            'note': '续接原任务保持原模型、执行 Agent、文件清单与权限快照；不自动重新路由或放宽权限',
+        }
+
+    link_parent = parent or rework_parent
+    if bool(body.get('reuse_session')) and link_parent and (link_parent.get('workspace') or {}).get('created'):
+        fail('隔离任务不复用原生会话；请用默认的新会话续接或整改，避免跨工作区执行')
+
+    stage = None
+    stage_id = str(routing_body.get('stage_id') or '').strip()
+    if stage_id:
+        stage = stage_store.get_stage(stage_id, routing_body.get('project') or None)
+        if stage is None and routing_body.get('project'):
+            stage = stage_store.get_stage(stage_id)
+        if stage is None:
+            fail('阶段不存在')
+    stage_limited = bool(stage and stage.get('files'))
+
+    routing_data = deepseek_billing.enrich_models(registry.list_models())
+    if not link_parent:
+        if routing_body.get('route_mode', 'manual') == 'manual':
+            if not routing_body.get('model_id'):
+                default_model = routing_data.get('default_model')
+                if not default_model:
+                    prelim = None
+                    try:
+                        prelim = model_router.describe_task_access(
+                            kind, explicit_engine, routing_body.get('write_scope'),
+                            files=routing_body.get('files') or [],
+                            readonly_files=routing_body.get('readonly_files') or [],
+                            parent=None, stage_limited=stage_limited)
+                    except ValueError:
+                        prelim = None
+                    fail('尚未配置手动默认模型；请先选择执行模型或设置默认模型', access_info=prelim)
+                routing_body['model_id'] = default_model
+                binding = {
+                    'mode': 'manual', 'manual': True, 'preserved': True, 'source': 'default_model',
+                    'model_id': default_model, 'engine': explicit_engine, 'parent_task_id': None,
+                    'note': '未显式指定模型时沿用已保存手动默认模型；不会自动替换为其他模型',
+                }
+            else:
+                binding = {
+                    'mode': 'manual', 'manual': True, 'preserved': True, 'source': 'explicit_model',
+                    'model_id': routing_body['model_id'], 'engine': explicit_engine, 'parent_task_id': None,
+                    'note': ('手动指定模型与显式执行 Agent 保持原绑定；不会自动替换为其他模型或执行 Agent'
+                             if explicit_engine else '手动指定模型保持原绑定；不会自动替换为其他模型或执行 Agent'),
+                }
+        else:
+            binding = {
+                'mode': 'auto', 'manual': False, 'preserved': False, 'source': 'auto_router',
+                'model_id': None, 'engine': explicit_engine, 'parent_task_id': None,
+                'note': '自动路由按现有规则在已启用且符合条件的候选中选择',
+            }
+
+    files = routing_body.get('files') or []
+    readonly_files = routing_body.get('readonly_files') or []
+    try:
+        prelim_access = model_router.describe_task_access(
+            kind, explicit_engine if not link_parent else (link_parent.get('engine') or 'dsh'),
+            routing_body.get('write_scope'), files=files, readonly_files=readonly_files,
+            parent=link_parent, stage_limited=stage_limited)
+    except ValueError as error:
+        fail(str(error), binding_info=binding)
+
+    if kind == 'edit':
+        if (not isinstance(files, list) or len(files) > 30
+                or any(not isinstance(f, str) or not f.strip() for f in files)):
+            fail('原生任务可填写 0 到 30 个预期交付文件；其他执行端仍需至少一个文件', access_info=prelim_access)
+        project_path = Path(str(routing_body.get('project') or ''))
+        if not project_path.is_absolute() or not project_path.is_dir():
+            fail('请输入笔记本上存在的项目文件夹绝对路径', access_info=prelim_access)
+        project_resolved = project_path.resolve()
+        for name in files:
+            target = (project_resolved / name).resolve()
+            if not target.is_relative_to(project_resolved) or (target.exists() and not target.is_file()):
+                fail('待修改文件需要位于项目文件夹内', access_info=prelim_access)
+        try:
+            record_protection.validate_files(files, project_resolved)
+            _clean_readonly_files(project_resolved, readonly_files)
+        except ValueError as error:
+            fail(str(error), access_info=prelim_access)
+
+    daily_cost = budget_relay.daily_state(settings)
+    route = model_router.evaluate(
+        routing_body, routing_data['models'], settings, public_tasks(),
+        daily_cost['remaining_cny'], daily_uncertain=daily_cost.get('unresolved', False),
+        parent_agent_source=parent_bound)
+
+    if not route.get('ok'):
+        candidate_engine = explicit_engine
+        if candidate_engine is None and binding.get('manual') and len(route.get('candidates') or []) == 1:
+            candidate_engine = route['candidates'][0].get('engine')
+        failure_access = prelim_access
+        if candidate_engine:
+            try:
+                failure_access = model_router.describe_task_access(
+                    kind, candidate_engine, routing_body.get('write_scope'),
+                    files=files, readonly_files=readonly_files,
+                    parent=link_parent, stage_limited=stage_limited)
+            except ValueError:
+                failure_access = prelim_access
+        fail(route['error'], route_data=route, access_info=failure_access, binding_info=binding)
+
+    engine = route['engine']
+    if require_brain_agent and engine not in execution_engines.AGENTS:
+        fail('主脑派发需要 Agent 执行器，当前模型解析到 %s；不会静默回退' % engine,
+             route_data=route, access_info=prelim_access, binding_info=binding)
+    try:
+        task_access = model_router.describe_task_access(
+            kind, engine, routing_body.get('write_scope'),
+            files=files, readonly_files=readonly_files,
+            parent=link_parent, stage_limited=stage_limited)
+    except ValueError as error:
+        fail(str(error), route_data=route, access_info=prelim_access, binding_info=binding)
+
+    if engine not in execution_engines.ENGINES or (engine == 'direct' and kind != 'chat') or (engine == 'aider' and kind != 'edit'):
+        fail('执行器与任务类型不匹配', route_data=route, access_info=task_access)
+    if engine in execution_engines.AGENTS:
+        readiness = execution_engines.public_availability(engine)
+        if not readiness.get('ready'):
+            fail(execution_engines.LABELS[engine] + ' 执行器未就绪；不会切换到其他执行器',
+                 route_data=route, access_info=task_access)
+    if engine == 'pi' and not routing_body.get('project'):
+        fail('Pi 任务请先选择项目目录；不能猜测当前项目',
+             route_data=route, access_info=task_access, binding_info=binding)
+    if engine == 'antigravity' and kind == 'edit':
+        try:
+            import antigravity_worker
+            antigravity_worker.validate_workspace(workspace_plan_for(
+                engine, kind, str(project_resolved), files, link_parent, routing_body.get('test_command')))
+        except ValueError as error:
+            fail(str(error), route_data=route, access_info=task_access)
+    if engine in execution_engines.AGENTS and kind == 'chat':
+        requested = readonly_files or files
+        project_path = Path(str(routing_body.get('project') or ''))
+        if routing_body.get('project'):
+            if not project_path.is_absolute() or not project_path.is_dir():
+                fail('项目文件夹需要是已存在的绝对路径', route_data=route, access_info=task_access)
+            try:
+                _clean_readonly_files(project_path.resolve(), requested)
+            except ValueError as error:
+                fail(str(error), route_data=route, access_info=task_access)
+        elif requested:
+            fail('只读上下文文件需要与项目文件夹一起提供', route_data=route, access_info=task_access)
+    if kind == 'edit' and not files and engine not in execution_engines.AGENTS:
+        fail('原生任务可填写 0 到 30 个预期交付文件；其他执行端仍需至少一个文件',
+             route_data=route, access_info=task_access, binding_info=binding)
+    if kind == 'edit' and not files and task_access['write_scope'] in ('declared_files', 'legacy'):
+        fail('明确限定文件或历史任务至少需要一个文件；不会猜测或放宽范围',
+             route_data=route, access_info=task_access, binding_info=binding)
+    selected_model = next((m for m in routing_data['models'] if m.get('id') == route['model_id']), None)
+    if selected_model is not None:
+        try:
+            thinking_config.validate(selected_model)
+        except ValueError as error:
+            fail(str(error), route_data=route, access_info=task_access, binding_info=binding)
+        if engine == 'aider' and selected_model.get('thinking_level', 'default') != 'default':
+            fail('可调思考等级目前适用于 DSH 与直接咨询，Aider 请使用默认等级',
+                 route_data=route, access_info=task_access, binding_info=binding)
+
+    if link_parent is not None and isinstance(route.get('candidates'), list):
+        for item in route['candidates']:
+            if isinstance(item, dict) and item.get('model_id') == route['model_id']:
+                item['access_mode'] = task_access['access_mode']
+                item['access_mode_label'] = task_access['access_mode_label']
+    route['binding'] = binding
+    route['task_access'] = task_access
+    route['note'] = '仅本地路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。'
+    return route
 
 
 @task_history.serialized
@@ -2965,6 +3351,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.headers.get(brain_gateway.CAPABILITY_HEADER, ''))
                 except brain_gateway.AuthError as error:
                     return self.send_json({'error': str(error)}, 401)
+                except brain_gateway.RoutePreviewRefused as error:
+                    return self.send_json({'error': str(error), 'preview': error.preview}, 400)
                 except Exception as error:
                     import brain_requests
                     if isinstance(error, brain_requests.UnknownOutcome):
@@ -2999,14 +3387,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/codex-usage/refresh':
                 return self.send_json(codex_usage.usage_state(force=True))
             if path == '/api/route-preview':
-                settings = workflow_settings.snapshot()
-                # Preview uses the same final-model -> agent resolution as a real
-                # submission.  It must not bake the current global value into the
-                # request body as an explicit override.
-                data = deepseek_billing.enrich_models(registry.list_models())
-                daily_cost = budget_relay.daily_state(settings)
-                return self.send_json(model_router.choose(body, data['models'], settings, public_tasks(),
-                                      daily_cost['remaining_cny'], daily_uncertain=daily_cost.get('unresolved', False)))
+                try:
+                    return self.send_json(preview_route(body))
+                except RoutePreviewError as error:
+                    return self.send_json({'error': safe_error(error), 'preview': error.preview}, 400)
             if path == "/api/models":
                 return self.send_json(registry.upsert_model(body), 201)
             if path == "/api/discover":

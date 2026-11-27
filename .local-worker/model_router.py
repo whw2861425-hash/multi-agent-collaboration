@@ -434,6 +434,191 @@ def pricing_info(model):
             'note': '用户填写人民币单价'}
 
 
+AGENT_SOURCE_LABELS = {
+    'explicit': '本次显式指定',
+    'model': '模型默认',
+    'global': '全局默认',
+    'parent': '沿用原任务',
+    'invalid': '配置无效',
+}
+
+ACCESS_MODE_LABELS = {
+    'project': '项目范围',
+    'full': '完全访问',
+    'read_only': '只读',
+    'declared_files': '仅限定文件',
+}
+
+WRITE_SCOPE_LABELS = {
+    'read_only': '只读（不得修改文件）',
+    'workspace': '工作范围内自主执行（预期交付文件可留空）',
+    'declared_files': '仅允许修改明确列出的文件',
+    'legacy': '沿用历史任务原有规则（不静默放宽）',
+}
+
+ACCESS_SOURCE_LABELS = {
+    'endpoint_setting': '执行端已保存设置',
+    'parent_snapshot': '沿用原任务快照',
+    'engine_fixed': '执行端固定策略',
+    'unresolved': '待确定执行端',
+}
+
+
+def resolve_endpoint_mode(engine, parent=None):
+    """Read-only lookup of the effective endpoint access mode for one engine.
+
+    Never writes configuration or calls a model; corrupt configuration raises
+    ``ValueError`` so callers fail closed.
+    """
+    import endpoint_access
+    if engine in ('pi', 'dsh'):
+        return endpoint_access.for_dispatch(engine, parent), (
+            'parent_snapshot' if parent is not None else 'endpoint_setting')
+    if engine == 'workbuddy':
+        if parent is not None:
+            mode = parent.get('workbuddy_access_mode', 'project')
+            if mode not in endpoint_access.MODES:
+                raise ValueError('WorkBuddy 原任务访问权限快照无效')
+            return mode, 'parent_snapshot'
+        import workbuddy_native_tools
+        return workbuddy_native_tools.access_mode(), 'endpoint_setting'
+    if engine == 'zcode':
+        if parent is not None:
+            mode = parent.get('zcode_access_mode')
+            if mode is None:
+                return 'project', 'parent_snapshot'
+            if mode not in endpoint_access.MODES:
+                raise ValueError('ZCode 原任务访问权限快照无效')
+            return mode, 'parent_snapshot'
+        import zcode_worker
+        return zcode_worker.configuration()['access_mode'], 'endpoint_setting'
+    if engine in ('codex', 'antigravity'):
+        return 'project', 'engine_fixed'
+    if engine == 'direct':
+        return 'read_only', 'engine_fixed'
+    if engine == 'aider':
+        return 'declared_files', 'engine_fixed'
+    return None, 'unresolved'
+
+
+def _access_note(engine, kind, access_mode, write_scope):
+    import endpoint_access
+    if kind == 'chat':
+        if access_mode in endpoint_access.MODES:
+            return ('只读任务不获得写入或终端修改权限；执行端已保存权限（'
+                    + ACCESS_MODE_LABELS[access_mode] + '）仅用于 edit 任务。工作台记录保护始终保留。')
+        if engine == 'direct':
+            return '直接询问模型仅进行只读对话，不使用工具或修改项目文件。'
+        return '只读任务不得修改项目文件；工作台记录保护始终保留。'
+    if engine == 'dsh':
+        base = ('DSH 使用 workspace-write 策略并校验工具显式路径。'
+                if access_mode == 'project' else 'DSH 使用 danger-full-access；允许项目外普通文件读写。')
+    elif engine == 'pi':
+        base = ('Pi 使用工具参数显式路径校验（无操作系统沙箱，任意脚本动态路径不能完整静态判断）。'
+                if access_mode == 'project' else 'Pi 允许项目外普通文件读写。')
+    elif engine == 'workbuddy':
+        base = ('WorkBuddy 使用项目范围与原生工具参数保护。'
+                if access_mode == 'project' else 'WorkBuddy 使用原生完全访问，允许项目外普通文件读写。')
+    elif engine == 'zcode':
+        base = ('ZCode 使用项目范围与工具参数保护（无操作系统沙箱）。'
+                if access_mode == 'project' else 'ZCode 允许必要项目外普通文件读写。')
+    elif engine == 'codex':
+        base = 'Codex 使用 Windows MXC 项目沙箱；明确文件模式仅允许修改执行目录内已有文件。'
+    elif engine == 'antigravity':
+        base = 'Antigravity 编辑运行在隔离 Git 工作区，禁止非工作区访问且不开放终端自测。'
+    elif engine == 'aider':
+        base = 'Aider 仅允许修改明确列出的文件。'
+    else:
+        base = '实际访问边界将随最终解析出的执行端确定。'
+    scope_note = ('仅修改明确列出的文件；工作台记录、认证与只读保护始终保留。'
+                  if write_scope == 'declared_files' else '工作台记录、认证与只读保护始终保留。')
+    return base + scope_note
+
+
+def describe_task_access(kind, engine=None, requested_write_scope=None, *, files=(), readonly_files=(),
+                         parent=None, stage_limited=False):
+    """Read-only projection of a task's actual access permissions for preview.
+
+    Reuses ``endpoint_access.policy_for_dispatch`` and saved endpoint access
+    modes; never returns private home or ``deny_paths`` locations.
+    """
+    import endpoint_access
+    import execution_engines
+    if kind not in ('chat', 'edit'):
+        raise ValueError('任务类型不正确')
+    file_list = [str(item).strip() for item in (files or ()) if str(item or '').strip()]
+    readonly_list = [str(item).strip() for item in (readonly_files or ()) if str(item or '').strip()]
+    if engine in execution_engines.AGENTS or engine is None:
+        contract = endpoint_access.policy_for_dispatch(
+            kind, requested_write_scope, parent=parent, stage_limited=stage_limited)
+        write_scope = 'legacy' if contract is None else contract['write_scope']
+    else:
+        if requested_write_scope is not None:
+            raise ValueError('该执行端尚不支持任务写入范围契约')
+        write_scope = 'read_only' if kind == 'chat' else 'declared_files'
+
+    access_mode, access_source = resolve_endpoint_mode(engine, parent=parent) if engine is not None else (None, 'unresolved')
+    access_label = ACCESS_MODE_LABELS.get(access_mode, '随执行端确定') if access_mode else '随执行端确定'
+    if kind == 'chat':
+        effective_access = 'read_only'
+        effective_label = '只读'
+    elif access_mode:
+        effective_access = access_mode
+        effective_label = ACCESS_MODE_LABELS.get(access_mode, access_mode)
+    else:
+        effective_access = 'unknown'
+        effective_label = '随执行端确定'
+
+    sandbox_mode = None
+    if engine == 'dsh' and access_mode in endpoint_access.MODES:
+        sandbox_mode = endpoint_access.sandbox(kind, access_mode)
+    elif engine == 'pi' and access_mode in endpoint_access.MODES:
+        sandbox_mode = ('project-argument-guard' if kind == 'edit' and access_mode == 'project'
+                        else endpoint_access.sandbox(kind, access_mode))
+    elif engine == 'codex':
+        sandbox_mode = 'mxc-read-only' if kind == 'chat' else 'mxc-project'
+    elif engine == 'antigravity':
+        sandbox_mode = 'strict-read-only' if kind == 'chat' else 'isolated-git-workspace'
+    elif engine in ('workbuddy', 'zcode') and access_mode in endpoint_access.MODES:
+        sandbox_mode = 'read-only' if kind == 'chat' else ('project-guard' if access_mode == 'project' else 'full-guard')
+
+    kind_label = '只读咨询 / 分析（chat）' if kind == 'chat' else '文件修改（edit）'
+    write_scope_label = WRITE_SCOPE_LABELS.get(write_scope, write_scope)
+    engine_label = execution_engines.LABELS.get(engine, engine) if engine else ''
+    parts = [kind_label, write_scope_label]
+    if engine_label:
+        parts.append(engine_label + ' · ' + effective_label)
+    if parent is not None:
+        parts.insert(0, '沿用原任务权限')
+    if kind == 'edit' and write_scope == 'declared_files':
+        parts.append('限定 %d 个文件' % len(file_list))
+    elif kind == 'chat' and (readonly_list or file_list):
+        parts.append('只读上下文 %d 个文件' % len(readonly_list or file_list))
+    elif readonly_list:
+        parts.append('只读保护 %d 个文件' % len(readonly_list))
+
+    return {
+        'kind': kind,
+        'kind_label': kind_label,
+        'read_only_task': kind == 'chat',
+        'write_scope': write_scope,
+        'write_scope_label': write_scope_label,
+        'access_mode': access_mode,
+        'access_mode_label': access_label,
+        'access_mode_source': access_source,
+        'access_mode_source_label': ACCESS_SOURCE_LABELS.get(access_source, access_source),
+        'effective_access': effective_access,
+        'effective_access_label': effective_label,
+        'sandbox_mode': sandbox_mode,
+        'files_count': len(file_list),
+        'readonly_files_count': len(readonly_list),
+        'inherited': parent is not None,
+        'parent_task_id': parent.get('id') if isinstance(parent, dict) else None,
+        'summary': ' · '.join(parts),
+        'note': _access_note(engine, kind, access_mode, write_scope),
+    }
+
+
 def _global_agent(settings):
     """Describe the fallback without turning an unused broken value into a crash."""
     import execution_engines
@@ -443,48 +628,82 @@ def _global_agent(settings):
         return 'invalid'
 
 
-def choose(body, models, settings, history=(), daily_remaining=None, moment=None, daily_uncertain=False):
+def _peek_candidate_access(engine):
+    """Best-effort read-only endpoint access mode for one candidate row."""
+    if not engine:
+        return None, '未解析'
+    try:
+        mode, _source = resolve_endpoint_mode(engine)
+        return mode, ACCESS_MODE_LABELS.get(mode, mode or '未解析')
+    except ValueError as error:
+        return None, '权限配置无效：' + str(error)
+
+
+def evaluate(body, models, settings, history=(), daily_remaining=None, moment=None, daily_uncertain=False,
+             *, parent_agent_source=False):
+    """Evaluate routing and return both success and structured failure details.
+
+    Pure and read-only: performs no model calls, no dispatch, no model
+    substitution, no automatic retry and no billing. Keeps the exact legacy
+    selection and sorting rules intact.
+    """
     import execution_engines
     import execution_endpoints
     endpoint_controls = execution_endpoints.snapshot()
-    req = requirements(body)
-    mode = body.get('route_mode', 'manual')
-    if mode not in {'auto', 'manual'}:
-        raise ValueError('路由方式不正确')
-    # Global execution-model scope.  It is an authoritative filter for every
-    # path that reaches this function (automatic routing, explicit manual model,
-    # the manual default model and the preview endpoint).  An illegal stored
-    # value is refused instead of being silently widened.
-    raw_scope = settings.get('model_scope', model_scope.DEFAULT_SCOPE)
+    mode = body.get('route_mode', 'manual') if isinstance(body, dict) else 'manual'
+    kind = body.get('kind', 'chat') if isinstance(body, dict) else 'chat'
+    scope_info = None
     try:
-        scope = model_scope.normalize(raw_scope)
+        req = requirements(body)
+        if mode not in {'auto', 'manual'}:
+            raise ValueError('路由方式不正确')
+        # Global execution-model scope.  It is an authoritative filter for every
+        # path that reaches this function (automatic routing, explicit manual model,
+        # the manual default model and the preview endpoint).  An illegal stored
+        # value is refused instead of being silently widened.
+        raw_scope = settings.get('model_scope', model_scope.DEFAULT_SCOPE)
+        try:
+            scope = model_scope.normalize(raw_scope)
+        except ValueError as error:
+            raise ValueError('执行模型范围设置无效，已拒绝路由：' + str(error)) from None
+        scope_info = model_scope.describe(scope)
+        # Do not resolve the global agent here: automatic routing must be able to
+        # choose a model whose saved preference is the other agent.  The final
+        # candidate resolves its own agent below, and every agent-dependent gate
+        # (availability, paid execution) uses that resolved value.
+        requested = execution_engines.requested_engine(body)
+        if mode == 'auto' and (not settings.get('enabled') or not settings.get('readable', True)):
+            raise ValueError('协作总开关已关闭，请开启后使用自动路由')
+        if mode == 'auto' and requested is not None and requested not in execution_engines.AGENTS:
+            raise ValueError('自动协作请使用 DSH 或 Pi 执行器')
+        if settings.get('enforce_model_call_limit', True) and req['expected_calls'] > settings['max_model_calls']:
+            raise ValueError('预计请求次数超过任务上限，请拆分任务或调整限制')
+        capacity = req['capacity']
+        strict_input = _strict_bound(None, capacity['minimum'].get('input_tokens'))
+        strict_output = _strict_bound(None, capacity['minimum'].get('output_tokens'))
+        est_input = capacity['estimates']['input_tokens']
+        est_output = capacity['estimates']['output_tokens']
+        request_target = body.get('request_output_tokens')
+        if request_target is not None and (isinstance(request_target, bool) or not isinstance(request_target, int)
+                                           or not 1 <= request_target <= 131072):
+            raise ValueError('单请求输出额度需要是 1 到 131072 的整数')
     except ValueError as error:
-        raise ValueError('执行模型范围设置无效，已拒绝路由：' + str(error)) from None
-    # Do not resolve the global agent here: automatic routing must be able to
-    # choose a model whose saved preference is the other agent.  The final
-    # candidate resolves its own agent below, and every agent-dependent gate
-    # (availability, paid execution) uses that resolved value.
-    requested = execution_engines.requested_engine(body)
-    if mode == 'auto' and (not settings.get('enabled') or not settings.get('readable', True)):
-        raise ValueError('协作总开关已关闭，请开启后使用自动路由')
-    if mode == 'auto' and requested is not None and requested not in execution_engines.AGENTS:
-        raise ValueError('自动协作请使用 DSH 或 Pi 执行器')
-    if settings.get('enforce_model_call_limit', True) and req['expected_calls'] > settings['max_model_calls']:
-        raise ValueError('预计请求次数超过任务上限，请拆分任务或调整限制')
-    capacity = req['capacity']
-    strict_input = _strict_bound(None, capacity['minimum'].get('input_tokens'))
-    strict_output = _strict_bound(None, capacity['minimum'].get('output_tokens'))
-    est_input = capacity['estimates']['input_tokens']
-    est_output = capacity['estimates']['output_tokens']
-    request_target = body.get('request_output_tokens')
-    if request_target is not None and (isinstance(request_target, bool) or not isinstance(request_target, int)
-                                       or not 1 <= request_target <= 131072):
-        raise ValueError('单请求输出额度需要是 1 到 131072 的整数')
+        message = str(error)
+        return {
+            'ok': False, 'selected': False, 'error': message, 'no_candidate_reason': message,
+            'mode': mode, 'model_id': None, 'model_name': '', 'model': '', 'provider': '',
+            'engine': None, 'agent_source': None, 'agent_label': '', 'reason': message,
+            'resolved': None, 'candidates': [], 'excluded': [], 'warnings': [],
+            'model_scope': scope_info, 'read_only': True, 'model_called': False, 'task_dispatched': False,
+        }
+
     classification = failure.classify_history(history)
-    candidates, excluded = [], []
-    for model in models:
-        if mode == 'manual' and model['id'] != body.get('model_id'):
-            continue
+    candidates, excluded, excluded_details = [], [], []
+    relevant_models = [model for model in models if mode != 'manual' or model['id'] == body.get('model_id')]
+    for model in relevant_models:
+        agent = None
+        agent_source = None
+        effective_model = model
         try:
             if not model_scope.matches(scope, is_paid(model)):
                 # Explicitly refused, never replaced by a model of the other
@@ -494,8 +713,10 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
             if not model.get('enabled', True):
                 raise ValueError('模型已停用')
             agent, agent_source = execution_engines.resolution(body, settings, model=model)
+            if parent_agent_source and agent_source == 'explicit':
+                agent_source = 'parent'
             execution_endpoints.gate(agent, model, settings, controls=endpoint_controls, automatic=mode == 'auto')
-            model = execution_endpoints.apply_preset(model, agent, endpoint_controls)
+            effective_model = execution_endpoints.apply_preset(model, agent, endpoint_controls)
             if agent_source == 'model' and agent in execution_engines.AGENTS:
                 # A saved model preference is authoritative for this candidate:
                 # an unavailable adapter refuses the route instead of quietly
@@ -512,20 +733,20 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
                 raise ValueError('自动协作请使用 DSH 或 Pi 执行器')
             connectivity = None
             if mode == 'auto':
-                connectivity = connectivity_verdict(model)
+                connectivity = connectivity_verdict(effective_model)
                 if connectivity['blocked']:
                     raise ValueError(connectivity['reason'])
-                if req['eligible_model_ids'] is not None and model['id'] not in req['eligible_model_ids']:
+                if req['eligible_model_ids'] is not None and effective_model['id'] not in req['eligible_model_ids']:
                     raise ValueError('主脑依据能力说明排除')
-                if model['id'] in (req['failed_model_ids'] or []):
+                if effective_model['id'] in (req['failed_model_ids'] or []):
                     raise ValueError('本项任务已经在此模型失败，需要重新评估')
-                limit = model.get('max_task_complexity', 'simple' if not is_paid(model) else 'complex')
+                limit = effective_model.get('max_task_complexity', 'simple' if not is_paid(effective_model) else 'complex')
                 if LEVELS[req['complexity']] > LEVELS[limit]:
                     raise ValueError('超过用户声明的任务复杂度上限')
             # Strict gates use explicit minimum requirements only. Both legacy
             # token fields and estimated_* are estimates and only warn.
-            model_input = model.get('max_input_tokens', 32768)
-            model_output = model.get('max_output_tokens', 4096)
+            model_input = effective_model.get('max_input_tokens', 32768)
+            model_output = effective_model.get('max_output_tokens', 4096)
             if strict_input is not None and strict_input > model_input:
                 raise ValueError('声明的输入容量超过模型上下文窗口')
             if strict_output is not None and strict_output > model_output:
@@ -541,36 +762,37 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
             if est_output > model_output:
                 warnings.append('近似单次输出估计 %d 超过模型最大输出 %d：具体单次请求以模型上限为准'
                                 % (est_output, model_output))
-            rates = rates_for(model, moment)
+            rates = rates_for(effective_model, moment)
             cap = None
-            native = model.get('provider') in execution_engines.NATIVE_AGENTS
+            native = effective_model.get('provider') in execution_engines.NATIVE_AGENTS
             if native:
                 import importlib
-                importlib.import_module(model['provider']+'_worker').validate_task(body, settings)
+                importlib.import_module(effective_model['provider'] + '_worker').validate_task(body, settings)
                 if mode == 'auto' and req['eligible_model_ids'] is None:
                     raise ValueError('原生账户额度费用未知；自动路由需主脑明确列入 eligible_model_ids，或手动选择')
                 warnings.append('原生账户用量和实际底层请求数未返回；成本未知，不按免费或最低价排序')
-            if is_paid(model) and not native:
+            if is_paid(effective_model) and not native:
                 if not settings.get('paid_allowed'):
                     raise ValueError('付费执行未开启')
                 if agent not in execution_engines.AGENTS:
                     raise ValueError('付费任务请使用 DSH 或 Pi，以执行逐次请求预算检查')
                 if not rates:
                     raise ValueError('缺少可核对的单价，请在模型中填写人民币单价')
-                if not model.get('api_key_set', False):
+                if not effective_model.get('api_key_set', False):
                     raise ValueError('未配置 API Key')
-                balance = balance_limit(model)
+                balance = balance_limit(effective_model)
                 if balance is not None and balance <= 0:
                     raise ValueError('余额不足，请充值后重新派发')
                 if settings.get('enforce_paid_budget', True):
                     if daily_uncertain:
                         raise ValueError('今日存在未结算或待核对费用，请核对后再启用金额上限')
-                    cap = min(Decimal(str(settings['task_budget_cny'])), Decimal(str(daily_remaining if daily_remaining is not None else settings['daily_budget_cny'])))
+                    cap = min(Decimal(str(settings['task_budget_cny'])),
+                              Decimal(str(daily_remaining if daily_remaining is not None else settings['daily_budget_cny'])))
                     if balance is not None:
                         cap = min(cap, balance)
                     if cap <= 0:
                         raise ValueError('付费任务预算、今日剩余额度或余额不足')
-            risk = rework_risk(history, model['id'], req['category'], report=classification)
+            risk = rework_risk(history, effective_model['id'], req['category'], report=classification)
             retry_factor = risk['retry_factor']
             base_cost = cost(rates, est_input, est_output, req['cache_fraction']) if rates else Decimal(0)
             estimate = base_cost * Decimal(str(req['expected_calls'] * retry_factor))
@@ -588,16 +810,17 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
                               'source': '原生账户额度；未取得可核对金额，不能等同于零费用'}
             # Estimates rank models and inform the user; usage-based caps are
             # checked at the gateway. A worst-case forecast is not spending.
-            matches = [tag for tag in model.get('preferred_tasks', []) if any(term in tag for term in CATEGORIES[req['category']])]
-            if mode == 'auto' and model.get('preferred_tasks') and not matches and req['eligible_model_ids'] is None:
+            matches = [tag for tag in effective_model.get('preferred_tasks', [])
+                       if any(term in tag for term in CATEGORIES[req['category']])]
+            if mode == 'auto' and effective_model.get('preferred_tasks') and not matches and req['eligible_model_ids'] is None:
                 raise ValueError('任务类别未匹配能力标签；需要主脑依据说明提供候选模型')
             reason = ('手动指定；' if mode == 'manual' else '满足复杂度、上下文与输出要求；')
             reason += ('执行 Agent：' + execution_engines.LABELS.get(agent, agent)
-                       + '（' + {'explicit': '本次显式指定', 'model': '模型默认'}.get(agent_source, '全局默认') + '）；')
+                       + '（' + AGENT_SOURCE_LABELS.get(agent_source, '全局默认') + '）；')
             if scope != model_scope.ALL:
                 reason += '执行模型范围：' + model_scope.LABELS[scope] + '；'
             reason += ('匹配标签：' + '、'.join(matches) + '；') if matches else '主脑候选或未设置标签；'
-            reason += (execution_engines.LABELS[agent]+' 登录账户原生额度，费用未知' if native else
+            reason += (execution_engines.LABELS[agent] + ' 登录账户原生额度，费用未知' if native else
                        f"{rates['label'] if rates else '无单价'}，预计总成本 ¥{estimate:.4f}")
             if warnings:
                 reason += '；' + warnings[0]
@@ -606,31 +829,144 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
                            f"（置信 {risk['confidence']}）")
             elif risk['basis'] == 'unverified_legacy_default':
                 reason += "，无独立验收样本；未知失败不用于放大价格"
-            candidates.append({'model': model, 'estimated_cost_cny': None if native else float(estimate), 'budget_cny': float(cap) if cap is not None else 0,
+            candidates.append({'model': effective_model, 'estimated_cost_cny': None if native else float(estimate),
+                               'budget_cny': float(cap) if cap is not None else 0,
                                'reason': reason, 'retry_factor': retry_factor, 'matched_tags': matches,
                                'warnings': warnings, 'risk': risk, 'prediction': prediction,
-                               'pricing': pricing_info(model), 'engine': agent,
+                               'pricing': pricing_info(effective_model), 'engine': agent,
                                'agent_source': agent_source})
         except ValueError as error:
+            if agent is None:
+                try:
+                    agent, agent_source = execution_engines.resolution(body, settings, model=model)
+                    if parent_agent_source and agent_source == 'explicit':
+                        agent_source = 'parent'
+                except ValueError:
+                    agent, agent_source = None, 'invalid'
+            access_mode, access_mode_label = _peek_candidate_access(agent)
             excluded.append({'model_id': model['id'], 'model_name': model['name'], 'reason': str(error)})
+            excluded_details.append({
+                'model_id': model['id'],
+                'model_name': model.get('name') or model['id'],
+                'model': model.get('model') or '',
+                'provider': model.get('provider') or '',
+                'engine': agent,
+                'agent_label': execution_engines.LABELS.get(agent, agent) if agent else '未解析',
+                'agent_source': agent_source,
+                'agent_source_label': AGENT_SOURCE_LABELS.get(agent_source, ''),
+                'eligible': False,
+                'selected': False,
+                'status': 'excluded',
+                'status_label': '已排除',
+                'reason': str(error),
+                'warnings': [],
+                'estimated_cost_cny': None,
+                'access_mode': access_mode,
+                'access_mode_label': access_mode_label,
+            })
+
     if not candidates:
-        message = '；'.join(f"{row['model_name']}：{row['reason']}" for row in excluded) or '没有可用模型'
-        raise ValueError('需要主脑重新拆分任务或人工调整：' + message)
-    candidates.sort(key=lambda row: (row['estimated_cost_cny'] is None, row['estimated_cost_cny'] or 0, is_paid(row['model']), {'economy': 0, 'balanced': 1, 'quality': 2}.get(row['model'].get('cost_preference'), 1), -len(row['matched_tags'])))
+        if mode == 'manual' and not relevant_models:
+            target_id = body.get('model_id')
+            missing_reason = (f'手动指定的模型 {target_id} 不存在于已配置模型列表中；不会自动替换为其他模型'
+                              if target_id else '未指定手动执行模型；不会自动替换为其他模型')
+            excluded_details.append({
+                'model_id': target_id or '',
+                'model_name': str(target_id or '未指定模型'),
+                'model': '',
+                'provider': '',
+                'engine': None,
+                'agent_label': '未解析',
+                'agent_source': None,
+                'agent_source_label': '',
+                'eligible': False,
+                'selected': False,
+                'status': 'excluded',
+                'status_label': '已排除',
+                'reason': missing_reason,
+                'warnings': [],
+                'estimated_cost_cny': None,
+                'access_mode': None,
+                'access_mode_label': '未解析',
+            })
+            message = '需要主脑重新拆分任务或人工调整：' + missing_reason
+        elif not models:
+            message = '需要主脑重新拆分任务或人工调整：当前尚未配置任何执行模型；请先添加并启用执行模型'
+        else:
+            detail = '；'.join(f"{row['model_name']}：{row['reason']}" for row in excluded) or '没有可用模型'
+            message = '需要主脑重新拆分任务或人工调整：' + detail
+        return {
+            'ok': False, 'selected': False, 'error': message, 'no_candidate_reason': message,
+            'mode': mode, 'model_id': None, 'model_name': '', 'model': '', 'provider': '',
+            'engine': None, 'agent_source': None, 'agent_label': '', 'reason': message,
+            'requirements': req, 'resolved': None, 'candidates': excluded_details, 'excluded': excluded,
+            'warnings': [], 'model_scope': scope_info,
+            'read_only': True, 'model_called': False, 'task_dispatched': False,
+        }
+
+    candidates.sort(key=lambda row: (row['estimated_cost_cny'] is None, row['estimated_cost_cny'] or 0,
+                                     is_paid(row['model']),
+                                     {'economy': 0, 'balanced': 1, 'quality': 2}.get(row['model'].get('cost_preference'), 1),
+                                     -len(row['matched_tags'])))
     selected = candidates[0]
     model = selected['model']
     observed = cost_observations(history, model['id'], req['category'])
     model_ceiling = model.get('max_output_tokens', 4096)
     goal = request_target if request_target is not None else est_output
-    return {'mode': mode, 'model_id': model['id'], 'reason': selected['reason'], 'requirements': req,
+
+    candidate_rows = []
+    for index, row in enumerate(candidates):
+        item = row['model']
+        is_selected = index == 0
+        access_mode, access_mode_label = _peek_candidate_access(row['engine'])
+        row_reason = row['reason']
+        if not is_selected:
+            row_reason = f"符合当前条件（未排第一，当前规则优先选中 {model.get('name') or model['id']}）；" + row_reason
+        candidate_rows.append({
+            'model_id': item['id'],
+            'model_name': item.get('name') or item['id'],
+            'model': item.get('model') or '',
+            'provider': item.get('provider') or '',
+            'engine': row['engine'],
+            'agent_label': execution_engines.LABELS.get(row['engine'], row['engine']),
+            'agent_source': row['agent_source'],
+            'agent_source_label': AGENT_SOURCE_LABELS.get(row['agent_source'], row['agent_source']),
+            'eligible': True,
+            'selected': is_selected,
+            'status': 'selected' if is_selected else 'eligible',
+            'status_label': '已选中' if is_selected else '可选（未排第一）',
+            'reason': row_reason,
+            'warnings': list(row['warnings']),
+            'estimated_cost_cny': row['estimated_cost_cny'],
+            'access_mode': access_mode,
+            'access_mode_label': access_mode_label,
+        })
+    candidate_rows.extend(excluded_details)
+
+    agent_label = execution_engines.LABELS.get(selected['engine'], selected['engine'])
+    return {'ok': True, 'selected': True, 'read_only': True, 'model_called': False, 'task_dispatched': False,
+            'mode': mode, 'model_id': model['id'], 'model_name': model.get('name') or model['id'],
+            'model': model.get('model') or '', 'provider': model.get('provider') or '',
+            'reason': selected['reason'], 'no_candidate_reason': '', 'requirements': req,
             'engine': selected['engine'], 'agent_source': selected['agent_source'],
-            'agent_label': execution_engines.LABELS.get(selected['engine'], selected['engine']),
+            'agent_label': agent_label,
+            'resolved': {
+                'model_id': model['id'],
+                'model_name': model.get('name') or model['id'],
+                'model': model.get('model') or '',
+                'provider': model.get('provider') or '',
+                'engine': selected['engine'],
+                'agent_label': agent_label,
+                'agent_source': selected['agent_source'],
+                'agent_source_label': AGENT_SOURCE_LABELS.get(selected['agent_source'], selected['agent_source']),
+            },
             'model_default_agent': model.get('default_agent', 'follow_global'),
             'global_agent': _global_agent(settings),
             'agent_preset': preset_runtime.selected_id(model),
             'routing_preset': model.get('routing_preset'),
             'estimated_cost_cny': selected['estimated_cost_cny'], 'budget_cny': selected['budget_cny'],
-            'budget_enforced': settings.get('enforce_paid_budget', True), 'excluded': excluded,
+            'budget_enforced': settings.get('enforce_paid_budget', True),
+            'candidates': candidate_rows, 'excluded': excluded,
             'rates': rates_for(model, moment), 'pricing_snapshot': datetime.now().astimezone().isoformat(),
             'model_scope': {**model_scope.describe(scope),
                             'candidate': model_scope.candidate_kind(is_paid(model)),
@@ -642,3 +978,11 @@ def choose(body, models, settings, history=(), daily_remaining=None, moment=None
                                       'effective_target': min(goal, model_ceiling),
                                       'note': '模型最大输出是能力上限；任务单请求输出目标只约束本次请求，二者不同'},
             'cost': {'prediction': selected['prediction'], 'observed': observed, 'pricing': selected['pricing']}}
+
+
+def choose(body, models, settings, history=(), daily_remaining=None, moment=None, daily_uncertain=False):
+    result = evaluate(body, models, settings, history=history, daily_remaining=daily_remaining,
+                      moment=moment, daily_uncertain=daily_uncertain)
+    if not result.get('ok'):
+        raise ValueError(result['error'])
+    return result

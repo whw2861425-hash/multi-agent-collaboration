@@ -58,6 +58,14 @@ class AuthError(BrokerError):
     """The private connection capability is missing/unknown; reconnect explicitly."""
 
 
+class RoutePreviewRefused(BrokerError):
+    """Read-only route preview refusal carrying structured failure details."""
+
+    def __init__(self, message, preview=None):
+        super().__init__(message)
+        self.preview = preview if isinstance(preview, dict) else {}
+
+
 def _now():
     import model_registry as registry
     return registry.now()
@@ -148,7 +156,7 @@ def handle(operation, payload, capability):
     import brain_requests
     try:
         result = handler(context, payload)
-    except brain_requests.UnknownOutcome:
+    except (brain_requests.UnknownOutcome, RoutePreviewRefused):
         raise
     except brain_requests.RequestError as error:
         raise BrokerError(str(error)) from None
@@ -399,16 +407,29 @@ def _settings():
 
 def _public_route(route):
     return {
+        'ok': bool(route.get('ok', True)),
+        'selected': bool(route.get('selected', route.get('ok', True))),
+        'read_only': True,
+        'model_called': False,
+        'task_dispatched': False,
         'mode': route.get('mode'),
         'model_id': route.get('model_id'),
+        'model_name': route.get('model_name') or '',
+        'model': route.get('model') or '',
+        'provider': route.get('provider') or '',
         'engine': route.get('engine'),
         'agent_source': route.get('agent_source'),
         'agent_label': route.get('agent_label'),
+        'resolved': route.get('resolved'),
+        'binding': route.get('binding'),
+        'task_access': route.get('task_access'),
         'model_default_agent': route.get('model_default_agent'),
         'global_agent': route.get('global_agent'),
         'routing_preset': route.get('routing_preset'),
         'reason': route.get('reason'),
+        'no_candidate_reason': route.get('no_candidate_reason') or '',
         'warnings': route.get('warnings') or [],
+        'candidates': route.get('candidates') or [],
         'excluded': route.get('excluded') or [],
         'estimated_cost_cny': route.get('estimated_cost_cny'),
         'budget_cny': route.get('budget_cny'),
@@ -416,7 +437,7 @@ def _public_route(route):
         'pricing': (route.get('cost') or {}).get('pricing'),
         'single_request_output': route.get('single_request_output'),
         'model_scope': route.get('model_scope'),
-        'note': '这是路由预览，不派发任务、不等待模型。',
+        'note': route.get('note') or '这是路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。',
     }
 
 
@@ -562,7 +583,7 @@ def _candidates(context, payload):
 
 
 def _route_body(context, payload, require_model):
-    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance')
+    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'write_scope', 'readonly_files')
     _keys(payload, allowed)
     model_id = _text(payload.get('model_id'), 80)
     if require_model and not model_id:
@@ -578,6 +599,13 @@ def _route_body(context, payload, require_model):
         acceptance = _string_list(acceptance, '验收条件', 1, 20)
     body = {'project': context.project, 'prompt': _text(payload.get('prompt'), 50000),
             'kind': kind, 'files': [item.strip() for item in files], 'route_mode': 'manual'}
+    if 'write_scope' in payload:
+        body['write_scope'] = payload['write_scope']
+    if 'readonly_files' in payload:
+        readonly = payload['readonly_files']
+        if not isinstance(readonly, list) or len(readonly) > 30 or any(not isinstance(v, str) or not v.strip() for v in readonly):
+            raise BrokerError('只读文件需要是最多 30 个非空路径')
+        body['readonly_files'] = [v.strip() for v in readonly]
     if model_id:
         body['model_id'] = model_id
     if acceptance is not None:
@@ -626,14 +654,14 @@ def _choose_route(context, body):
 
 
 def _preview(context, payload):
+    import panel_server as panel
     body, _acceptance = _route_body(context, payload, require_model=True)
     try:
-        route = _choose_route(context, body)
+        route = panel.preview_route(body, trusted=context, require_brain_agent=True)
+    except panel.RoutePreviewError as error:
+        raise RoutePreviewRefused(str(error), preview=_public_route(error.preview)) from None
     except ValueError as error:
         raise BrokerError(str(error)) from None
-    if route.get('engine') not in execution_engines.AGENTS:
-        raise BrokerError('主脑派发需要 Agent 执行器，当前模型解析到 %s；不会静默回退'
-                          % route.get('engine'))
     return {'preview': _public_route(route), 'project': context.project}
 
 

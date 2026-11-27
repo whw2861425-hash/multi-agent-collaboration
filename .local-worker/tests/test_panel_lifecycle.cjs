@@ -33,6 +33,9 @@ const EXPORT = `;({
   readState:()=>state,
   updateTaskAgentHint:()=>updateTaskAgentHint(),
   taskCostText:task=>taskCostText(task),
+  applyTaskTemplate:id=>applyTaskTemplate(id),
+  setContinuingTask:parent=>{continuingTask=parent;resetTaskTemplateState(parent);},
+  renderRoutePreview:route=>renderRoutePreview(route),
 })`;
 
 // ------------------------------------------------------------------ fake browser
@@ -523,6 +526,54 @@ async function test(name, body) {
     assert.ok(h.el('execution-activity').innerHTML.includes('2 个运行中 · 1 个排队/派发中'));
     assert.ok(h.el('models').innerHTML.includes('全局 3 个任务'));
     assert.ok(!h.el('execution-activity').innerHTML.includes('activity-job'));
+  });
+
+  await test('task templates preserve the user prompt, declared scope, files and explicit read-only type', async () => {
+    const h = createHarness();
+    await h.boot();
+    h.el('task-kind').value = 'chat';
+    for (const id of ['task-prompt', 'task-title', 'task-project', 'task-files', 'task-write-scope']) h.el(id).value = '';
+    h.panel.applyTaskTemplate('code_edit');
+    assert.equal(h.el('task-kind').value, 'edit');
+    h.el('task-prompt').value = 'Keep this prompt';
+    h.el('task-files').value = 'example.py';
+    h.el('task-write-scope').value = 'declared_files';
+    h.el('task-kind').value = 'chat';
+    h.el('task-kind').onchange();
+    h.panel.applyTaskTemplate('testing');
+    assert.equal(h.el('task-kind').value, 'chat');
+    assert.equal(h.el('task-prompt').value, 'Keep this prompt');
+    assert.equal(h.el('task-files').value, 'example.py');
+    assert.equal(h.el('task-write-scope').value, 'declared_files');
+  });
+
+  await test('continued tasks keep routing and prompt values when a template is requested', async () => {
+    const h = createHarness();
+    await h.boot();
+    h.panel.setContinuingTask({kind:'edit'});
+    h.el('task-kind').value = 'edit';
+    h.el('task-prompt').value = '';
+    h.el('task-complexity').value = 'simple';
+    h.el('task-calls-estimate').value = '1';
+    h.panel.applyTaskTemplate('testing');
+    assert.equal(h.el('task-prompt').value, '');
+    assert.equal(h.el('task-complexity').value, 'simple');
+    assert.equal(h.el('task-calls-estimate').value, '1');
+  });
+
+  await test('structured preview shows an excluded candidate and its reason', async () => {
+    const h = createHarness();
+    await h.boot();
+    h.panel.renderRoutePreview({
+      ok: false, selected: false, no_candidate_reason: '没有可用候选',
+      candidates: [{model_id: 'm-local', model_name: 'Test <Local>', status: 'excluded',
+                    eligible: false, reason: '未就绪', warnings: []}],
+    });
+    const markup = h.el('route-preview').innerHTML;
+    assert.match(markup, /没有可用候选/);
+    assert.match(markup, /Test &lt;Local&gt;/);
+    assert.match(markup, /未就绪/);
+    assert.ok(!h.net.requests.some(item => item.method === 'POST' && item.path === '/api/tasks'));
   });
 
   for (const host of ['codex', 'dsh']) {

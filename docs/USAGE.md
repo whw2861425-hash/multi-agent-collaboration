@@ -12,7 +12,7 @@
 
 1. **选择项目**：点击顶部 **「选择项目」**，在系统文件夹选择器里选中本机真实项目目录。工作台不会猜测服务目录，任务记录按项目分别保存在该项目下的 `.model-desk`。
 2. **配置执行端与模型**：在 **「执行端」** 区启用需要的执行端，点击 **「＋ 添加模型」** 配置本地自建服务或线上 API 模型；原生登录账户执行端（WorkBuddy / ZCode / Codex / Antigravity）在卡片的 **「参数设置 → 模型与连接」** 中读取并保存模型。
-3. **分派任务**：点击右上角主按钮 **「＋ 分派任务」**，填写任务目标、保留行为与验收条件。如需提前确认候选模型，可展开 **「任务要求与路由预览」** 点击 **「预览选择 · 不调用模型」**（仅本地判断，不发起模型请求）。
+3. **分派任务**：点击右上角主按钮 **「＋ 分派任务」**，可选用 **「只读调查」「代码修改」「测试」** 可调整模板起草任务（套用模板不会覆盖你已改过的提示词，也不会悄悄放宽文件清单、权限约束或续接条件），填写目标、保留行为与验收条件。如需提前确认候选模型与权限，可展开 **「任务要求与路由预览」** 点击 **「预览选择 · 不调用模型」**（仅本地只读判断，展示选择结果、每个相关候选的可选/排除原因、实际解析的模型与执行 Agent、任务访问权限及无候选具体原因，不发起模型请求、不派发、不替换模型、不自动重试）。
 4. **等待与独立验收**：在 **「任务动态」** 查看执行进度、回复、改动文件与日志。注意 **执行完成（`completed`）≠ 验收通过（`accepted`）**——执行器结束后，仍需由主脑或人工检查实际改动与测试结果，再完成独立验收。
 
 ### 界面分区与空状态引导
@@ -24,6 +24,8 @@
 
 ### 分派与预算的常见选项（界面内均有 `?` 提示）
 
+- **任务模板（只读调查 / 代码修改 / 测试）**：分派窗口顶部提供三个可调整模板，仅作为可继续修改的起步参数与提示词骨架。套用模板时保留用户已改过的提示词、文件清单、严格文件约束（`declared_files`）、手动选择的只读模式（`chat`）与续接原任务的全部锁定条件，不会静默覆盖或放宽权限，也不改手动模型或执行 Agent 绑定。
+- **路由预览（只读）**：共享 `/api/route-preview` 与主脑 `brain_route_preview` 沿用既有路由排序与校验规则，在正常与失败分支均给出选择结果、每个相关候选的可选/排除原因、实际解析出的模型与执行 Agent、任务访问权限及无候选时的具体原因；手动指定与续接始终保持原绑定，不调用模型、不派发、不替换模型、不自动重试或产生费用。同端点多模型可选策略留待下一阶段处理，本阶段保持原有选择规则。
 - **自动路由 vs 手动指定**：开启顶部 **「多 Agent 协作」** 后可使用自动路由，按能力预设、范围与预算选择候选；手动指定则固定发给所选模型。
 - **任务类型 `chat` / `edit`**：`chat`（咨询 / 分析）保持只读、不改项目文件；`edit`（修改项目文件）允许执行端修改代码并可附带测试命令。
 - **文件约束与「预期交付文件」**：`edit` 任务默认按执行端权限自主执行（预期交付文件可留空）；切到 **「仅允许修改指定文件」** 时须逐行填写允许改动的相对路径。
@@ -90,6 +92,7 @@ Pi 不加载 DSH 预设、扩展、MCP 或子代理授权。
 .\.local-worker\venv\Scripts\python.exe .\.local-worker\tests\test_opensource_bootstrap.py
 .\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_model_agent_defaults.py"
 .\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_execution_engines.py"
+.\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_brain_gateway.py"
 ```
 
 以上命令均在仓库根目录执行。部分既有集成检查会读取用户安装的 DSH 预设或检查执行器依赖，需先按安装说明配置运行时；缺件时会明确失败，不能把完整回归描述为全部通过。单元与浏览器检查不发送真实推理请求。
@@ -114,6 +117,7 @@ node .local-worker\tests\check_task_history.cjs
 node .local-worker\tests\check_project_views.cjs
 node .local-worker\tests\panel-observability.cjs
 node .local-worker\tests\test_panel_lifecycle.cjs
+node .local-worker\tests\test_endpoint_cards.cjs
 ```
 
 浏览器通道可通过 `MODEL_DESK_BROWSER_CHANNEL` 选择；不设置时检查会先尝试调用方给的通道，再尝试本机可用的 Chromium/Edge 回退。可用值例如 `msedge`、`chrome`，或 `chromium` 表示 Playwright 自带的 Chromium。

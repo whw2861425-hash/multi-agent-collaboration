@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import model_registry as registry
@@ -249,6 +250,52 @@ class ReworkRiskTests(RouterBase):
         route = self.choose(self.manual('paid'), history=history)
         json.dumps(route, ensure_ascii=False)
         self.assertEqual(json.dumps(history, ensure_ascii=False, sort_keys=True), before)
+
+
+class RoutePreviewTests(RouterBase):
+    def setUp(self):
+        super().setUp()
+        registry.write_json(registry.REGISTRY, {'default_model': 'local', 'models': [self.local]})
+        self.project = registry.HERE / 'project'
+        self.project.mkdir()
+        self.manual = {'kind': 'edit', 'route_mode': 'manual', 'engine': 'dsh',
+                       'model_id': 'local', 'prompt': 'task', 'files': ['a.py']}
+
+    def test_edit_requires_the_same_project_as_dispatch(self):
+        import panel_server as panel
+
+        with patch.object(panel.dsh_worker, 'availability', return_value={'ready': True}):
+            with self.assertRaises(panel.RoutePreviewError) as preview:
+                panel.preview_route(self.manual)
+            with self.assertRaises(ValueError) as dispatch:
+                panel.submit_task(dict(self.manual))
+        self.assertEqual(str(preview.exception), str(dispatch.exception))
+
+    def test_missing_readonly_file_in_legacy_context_is_refused(self):
+        import panel_server as panel
+
+        body = {**self.manual, 'kind': 'chat', 'project': str(self.project)}
+        with patch.object(panel.dsh_worker, 'availability', return_value={'ready': True}):
+            with self.assertRaises(panel.RoutePreviewError) as failure:
+                panel.preview_route(body)
+        preview = failure.exception.preview
+        self.assertFalse(preview['selected'])
+        self.assertFalse(preview['candidates'][0]['selected'])
+        self.assertIn('已存在的文件', preview['no_candidate_reason'])
+
+    def test_successful_manual_preview_reports_binding_and_access_without_enqueue(self):
+        import panel_server as panel
+
+        body = {**self.manual, 'project': str(self.project), 'write_scope': 'declared_files'}
+        with patch.object(panel.dsh_worker, 'availability', return_value={'ready': True}), \
+                patch.object(panel.EXECUTOR, 'submit') as submit:
+            route = panel.preview_route(body)
+        self.assertTrue(route['selected'])
+        self.assertEqual(route['resolved']['engine'], 'dsh')
+        self.assertEqual(route['binding']['model_id'], 'local')
+        self.assertEqual(route['task_access']['write_scope'], 'declared_files')
+        submit.assert_not_called()
+        self.assertFalse((self.project / '.model-desk').exists())
 
 
 class ExecutionScopeRoutingTests(RouterBase):
