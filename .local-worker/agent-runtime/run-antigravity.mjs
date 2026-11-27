@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { source, toolTarget } = require('./antigravity-native-guard.cjs');
+const { commandTarget, source, toolTarget } = require('./antigravity-native-guard.cjs');
 const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const emit = data => process.stdout.write(JSON.stringify(data) + '\n');
 const { createAcpRuntime, createAgentRegistry, createFileSessionStore } =
@@ -19,6 +19,7 @@ let attempted = false;
 let ended = false;
 let allowedReads = 0;
 let allowedWrites = 0;
+let allowedCommands = 0;
 let hasOutput = false;
 const cancelled = () => fs.existsSync(job.cancel_file);
 const guardEvents = () => {
@@ -71,23 +72,35 @@ function providerStatus(file) {
 }
 
 const approved = new Set();
+const approvedCommandCalls = new Set();
 const permission = async request => {
   try {
     const tool = request.raw.toolCall;
     const input = typeof tool.rawInput === 'string' ? JSON.parse(tool.rawInput) : tool.rawInput;
-    const kind = request.inferredKind;
+    const command = (tool.name ?? tool.title) === 'run_command';
+    const kind = command ? 'execute' : request.inferredKind;
     const locations = (tool.locations ?? []).map(item => item.path ?? null);
-    const { target } = toolTarget(input, policy, kind, locations);
+    const callId = tool.toolCallId;
+    const commandCall = command && typeof callId === 'string' && callId && !approvedCommandCalls.has(callId)
+      && locations.length === 0;
+    const { target } = command
+      ? (commandCall ? commandTarget(input, policy) : {})
+      : toolTarget(input, policy, kind, locations);
     const evidence = guardEvents();
     const invocation = evidence.findLastIndex(item => item.type === 'pre' || item.type === 'post');
     const receipt = evidence.findIndex((item, index) => index > invocation && !approved.has(index)
       && item.session === nativeSession && item.type === 'tool' && item.decision === 'force_ask'
-      && item.kind === kind && item.target === target);
-    const allowed = request.sessionId === nativeSession && (kind === 'read' || (job.kind === 'edit' && kind === 'edit'))
+      && item.kind === kind && item.target === target && (!command || item.tool === 'run_command'));
+    const allowedKind = kind === 'read' || (job.kind === 'edit' && (kind === 'edit' || commandCall));
+    const allowed = request.sessionId === nativeSession && allowedKind
       && target && verifyRecordProtection(evidence[invocation]) && receipt >= 0;
     if (allowed) {
       approved.add(receipt);
       if (kind === 'read') allowedReads += 1;
+      else if (command) {
+        approvedCommandCalls.add(callId);
+        allowedCommands += 1;
+      }
       else allowedWrites += 1;
       emit({ type: 'permission', kind, allowed: true });
       return { outcome: 'allow_once' };
@@ -179,7 +192,7 @@ try {
         const recordProof = evidence.find(verifyRecordProtection);
         emit({ type: 'protection', ...proof,
           ...(recordProof ? { source, scope: 'global', session_id: nativeSession, revision: job.revision } : {}),
-          approved_reads: allowedReads, approved_writes: allowedWrites,
+          approved_reads: allowedReads, approved_writes: allowedWrites, allowed_commands: allowedCommands,
           denied_tools: [...new Set(deniedTools.map(event => event.tool).filter(Boolean))],
           denials: deniedTools.map(({ tool, reason }) => ({ tool, reason })) });
         if (result.status === 'completed' && result.stopReason === 'end_turn' && !cancelled() &&
