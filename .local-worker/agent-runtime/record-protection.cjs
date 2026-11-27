@@ -12,7 +12,7 @@
  *
  * The module is deliberately small and fail-closed:
  *   - the loaded bytes must match the revision the dispatch recorded;
- *   - the guard must actually be reachable through `tools.guardReason`;
+ *   - the guard must actually be reachable through the tool registry;
  *   - a proof file is written at load time, and the run refuses to start a turn
  *     when that proof is missing or does not match.
  *
@@ -97,7 +97,10 @@ function apply(ctx, config) {
   // Runtime self-test: only this guard answers the probe, and a plain-context
   // registration answers it without an agent scope.  A guard that had landed in
   // an agent layer, or a service without the guard hook, fails here.
-  const probe = ctx.tools.guardReason({ name: policy.PROBE_TOOL, arguments: {} });
+  const invocation = { name: policy.PROBE_TOOL, arguments: {} };
+  const probe = typeof ctx.tools.checkGuards === 'function'
+    ? ctx.tools.checkGuards(invocation)?.reason  // DSH 0.2.2 uses a structured denial.
+    : ctx.tools.guardReason?.(invocation);
   if (probe !== policy.PROBE_REASON) {
     throw new Error('Model Desk 记录保护 guard 未在全局工具层生效，已拒绝装载');
   }

@@ -410,7 +410,7 @@ async function chatScenario() {
   fs.rmSync(box.sandbox, { recursive: true, force: true });
 }
 
-async function staleIdentityScenario() {
+async function staleIdentityScenario(preset='native') {
   const taskId = 'record-runtime-stale';
   const box = makeSandbox(taskId);
   const record = path.join(box.project, recordRel);
@@ -419,7 +419,7 @@ async function staleIdentityScenario() {
   let outcome;
   try {
     outcome = await runDsh(box, 'edit', 'http://127.0.0.1:' + provider.port + '/v1', {
-      preset: 'native', revision_override: 'stale-protection-identity',
+      preset, revision_override: 'stale-protection-identity',
     });
   } finally {
     provider.server.close();
@@ -435,11 +435,11 @@ async function staleIdentityScenario() {
   fs.rmSync(box.sandbox, { recursive: true, force: true });
 }
 
-async function accessScenario(access) {
+async function accessScenario(access, preset='native') {
   const box=makeSandbox('access-'+access),outside=path.join(box.sandbox,'ordinary.txt');
   const provider=await startProvider([{id:'outside-write',name:'write',args:{file_path:outside,content:'ordinary'}}]);
   try{
-    const outcome=await runDsh(box,'edit','http://127.0.0.1:'+provider.port+'/v1',{preset:'native',access});
+    const outcome=await runDsh(box,'edit','http://127.0.0.1:'+provider.port+'/v1',{preset,access});
     check('DSH '+access+': native adapter starts with matching access proof',()=>{
       if(outcome.done.status!==0)throw Error(outcome.done.stderr||outcome.done.stdout);
       const proof=JSON.parse(fs.readFileSync(path.join(box.run,'record-proof.json'),'utf8'));
@@ -466,12 +466,14 @@ async function main() {
     if(failures.length)process.exitCode=1;
     return;
   }
-  await editScenario('native');
+  const standardOnly=process.argv.includes('--standard-only');
+  if(!standardOnly)await editScenario('native');
   await editScenario('standard');
   await chatScenario();
-  await staleIdentityScenario();
-  await accessScenario('full');
-  await accessScenario('project');
+  const additionalPreset=standardOnly?'standard':'native';
+  await staleIdentityScenario(additionalPreset);
+  await accessScenario('full',additionalPreset);
+  await accessScenario('project',additionalPreset);
   console.log('\n' + checks + '/' + (checks + failures.length) + ' checks passed');
   if (failures.length) {
     for (const failure of failures) console.error('failed: ' + failure);
