@@ -5,7 +5,7 @@
 ## 适用版本
 
 - Windows；维护者实测的 DSH 产品为 `0.2.1-rc.2`，Pi 执行器为 `1.3.0`。
-- 当前插件源码为 **0.2.19**。0.2.6 覆盖原生任务/通知闭环，0.2.10 的右侧入口和首轮状态信号已由用户确认；0.2.11 的无 Codex 环境隔离冷启动已通过。实际用户机器的独立冷启动、安装及主脑加载仍需单独验收，不从源码发布推定通过。
+- 当前插件源码为 **0.2.20**。0.2.6 覆盖原生任务/通知闭环，0.2.10 的右侧入口和首轮状态信号已由用户确认；0.2.11 的无 Codex 环境隔离冷启动已通过。实际用户机器的独立冷启动、安装及主脑加载仍需单独验收，不从源码发布推定通过。
 - DSH 主脑插件、DSH/Pi 执行器和工作台是不同组件。只安装一个 tgz 无法替代完整工作台；其他宿主或版本不由本次测试保证。
 
 ## 首次安装
@@ -19,10 +19,12 @@ $workbenchRoot = 'D:\Work\multi-agent-collaboration'
 $workbenchPython = Join-Path $workbenchRoot '.local-worker\venv\Scripts\python.exe'
 $dshExecutable = 'D:\Apps\DSH\DeepSeek Harness.exe'
 $dshHome = Join-Path $env:USERPROFILE '.dsh' # 自定义 DSH_HOME 时改成实际目录
-$installRecord = 'D:\ToolConfigs\ModelDesk\dsh-brain-0.2.19'
+$installRecord = 'D:\ToolConfigs\ModelDesk\dsh-brain-0.2.20'
 $installer = Join-Path $workbenchRoot '.local-worker\dsh_brain_desktop.py'
 
 & $workbenchPython $installer prepare --output $installRecord --workbench $workbenchRoot --python $workbenchPython --executable $dshExecutable --home $dshHome
+# 也可使用插件包 Node CLI（prepare 仅从源码运行；已安装副本只用于 check/uninstall，不得在 DSH 侧栏内做安装）：
+node (Join-Path $workbenchRoot 'integrations\dsh-brain\tools\cli.cjs') prepare --output $installRecord --workbench $workbenchRoot --python $workbenchPython --executable $dshExecutable --home $dshHome
 ```
 
 `$installRecord` 必须尚不存在，其父目录由用户预先建立。`prepare` 静态核对安装和源码，写本机配置/包/计划，不启动应用、工作台或模型。若已安装同名插件，先按下方升级流程处理，不删除插件目录绕过归属检查。

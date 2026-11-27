@@ -1,6 +1,15 @@
 # DSH 插件源码发布说明
 
-## 2026-11-03：当前源码 0.2.19
+## 2026-11-27：当前源码 0.2.20
+
+本次将 DSH 主脑安装器、配置生成器与 Node CLI 一并收进 `integrations/dsh-brain` 插件包，版本升级为 **0.2.20**，插件包固定清单由 8 项扩展为 11 项：
+
+- 新增随包文件：`dsh_brain_desktop.py`、`dsh_brain_plugin.py`、`tools/cli.cjs`（与 `package.json` 的 `files` 一致，不含 `scripts`，新增 `bin.model-desk-dsh` 指向 `tools/cli.cjs`）。
+- `.local-worker/dsh_brain_desktop.py` 与 `.local-worker/dsh_brain_plugin.py` 继续保留为工作台侧入口，并与插件包内同名副本保持逐字节一致。
+- 插件运行时行为（`index.cjs`/`client.mjs`/`account.cjs`/`wakeup.cjs`）及 `.local-worker` 后端逻辑无改动。
+- `prepare` 仅从仓库源码运行；已安装插件副本自带的 CLI/安装器只用于 `check`/`uninstall`；不得在 DSH 侧栏内做安装。真实安装与原生 GUI 验收仍需单独执行并记录。
+
+## 2026-11-03：0.2.19
 
 本次公开源码包含匹配的工作台后台与 0.2.19 插件。批准计划、集成队列、共享状态及正式工具绑定随完整源码一起提供。维护者安装记录只说明原环境的限定验证；新用户须本机 prepare/check/install 并重新建立 MCP 连接，不能只换插件包。真实多分支联合集成仍未完成业务验收，详见 [本次源码范围](RELEASE_20261103.md)。下方带日期段落保留当时的候选/安装状态。
 

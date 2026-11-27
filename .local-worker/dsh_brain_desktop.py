@@ -28,7 +28,8 @@ from powershell_runtime import find_pwsh
 
 PACKAGE = 'model-desk-dsh-brain'
 ENV_NAME = 'MODEL_DESK_DSH_BRAIN_CONFIG'
-FILES = ('index.cjs', 'account.cjs', 'wakeup.cjs', 'client.mjs', 'package.json', 'cordis.patch.yml', 'README.md', 'LICENSE')
+FILES = ('index.cjs', 'account.cjs', 'wakeup.cjs', 'client.mjs', 'package.json', 'cordis.patch.yml', 'README.md', 'LICENSE',
+         'dsh_brain_desktop.py', 'dsh_brain_plugin.py', 'tools/cli.cjs')
 RUNTIME_FILES = ('brain_mcp_server.py','brain_context.py','brain_transport.py','brain_gateway.py',
                  'brain_plan.py','approved_plan.py','integration_queue.py',
                  'brain_requests.py','failure_classification.py','execution_result.py',
@@ -48,7 +49,9 @@ SUPPORTED_DSH = '0.2.1-rc.2'
 #: plugin itself declares ``dsh >=0.2.1-rc.2 <0.3.0``; 0.2.2-rc.5 keeps the same
 #: official desktop CLI entry and profile layout.
 VERIFIED_DSH = (SUPPORTED_DSH, '0.2.2-rc.5')
-BUNDLE = Path(__file__).resolve().parent.parent / 'integrations' / 'dsh-brain'
+BUNDLE = Path(__file__).resolve().parent
+if not (BUNDLE / 'index.cjs').is_file():
+    BUNDLE = BUNDLE.parent / 'integrations' / 'dsh-brain'
 
 
 class SetupError(ValueError):

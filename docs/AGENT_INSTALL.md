@@ -128,7 +128,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -RegisterMcp -InstallR
 
 ### DSH 主脑
 
-完整步骤见 [DSH 使用指南](DSH_USAGE.md)。当前插件源码版本 **0.2.19**，必须匹配完整工作台源码，不能把单独插件包替代工作台。
+完整步骤见 [DSH 使用指南](DSH_USAGE.md)。当前插件源码版本 **0.2.20**，必须匹配完整工作台源码，不能把单独插件包替代工作台。
 
 使用者先初始化自己的 DSH profile；等任务结束并完全退出 DSH 后，在一个**新的**安装资料目录执行 `dsh_brain_desktop.py prepare`，再显式启动匹配后台，执行 `check → install`。所需绝对路径和全部参数见 DSH 指南。保留本机生成的 plan/config/receipt，用于升级和卸载；这些文件不要上传。
 

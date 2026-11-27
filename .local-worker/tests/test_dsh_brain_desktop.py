@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -131,7 +132,7 @@ class DesktopTests(unittest.TestCase):
         with tarfile.open(self.folder / 'plugin.tgz') as archive:
             manifest = json.loads(archive.extractfile('package/package.json').read())
             client = archive.extractfile('package/client.mjs').read()
-        self.assertEqual(manifest['version'], '0.2.19')
+        self.assertEqual(manifest['version'], '0.2.20')
         self.assertEqual(set(manifest['files']), set(setup.FILES) - {'package.json'})
         self.assertEqual(manifest['exports']['./client'], './client.mjs')
         self.assertEqual(manifest['exports']['./account'], './account.cjs')
@@ -272,7 +273,9 @@ class DesktopTests(unittest.TestCase):
         package.mkdir(parents=True)
         with tarfile.open(self.folder / 'plugin.tgz') as archive:
             for name in setup.FILES:
-                (package / name).write_bytes(archive.extractfile('package/' + name).read())
+                target = package / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.extractfile('package/' + name).read())
         manifest = self.read_manifest()
         manifest['dependencies']['later-plugin'] = '2.0.0'
         self.write_manifest(manifest)
@@ -295,9 +298,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn('--config.offline=false', arguments)
             self.assertIn('--config.ignore-scripts=true', arguments)
             self.runner(plan, arguments)
-            for path in package.iterdir():
-                path.unlink()
-            package.rmdir()
+            shutil.rmtree(package)
         result = setup.uninstall(self.folder, environment=self.environment, runner=online,
                                  stopped=lambda plan: None, resolve_offline_cache=True)
         self.assertTrue(result['uninstalled'])
@@ -719,6 +720,46 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(registry.QueryValueEx.call_args.args[1], setup.ENV_NAME)
         self.assertEqual(registry.SetValueEx.call_args.args[1], setup.ENV_NAME)
         self.assertEqual(registry.DeleteValue.call_args.args[1], setup.ENV_NAME)
+
+    def test_bundled_installer_and_config_copies_match_local_worker_byte_for_byte(self):
+        worker_dir = Path(__file__).resolve().parents[1]
+        bundle_dir = worker_dir.parent / 'integrations' / 'dsh-brain'
+        for name in ('dsh_brain_desktop.py', 'dsh_brain_plugin.py'):
+            self.assertEqual(
+                (bundle_dir / name).read_bytes(),
+                (worker_dir / name).read_bytes(),
+                f'{name} drifted between .local-worker and integrations/dsh-brain',
+            )
+
+    @unittest.skipUnless(shutil.which('node'), 'node runtime unavailable')
+    def test_tools_cli_help_version_and_fail_closed_arguments(self):
+        cli = Path(__file__).resolve().parents[2] / 'integrations' / 'dsh-brain' / 'tools' / 'cli.cjs'
+        help_res = subprocess.run(['node', str(cli), '--help'], shell=False,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+        self.assertEqual(help_res.returncode, 0)
+        for cmd in ('prepare', 'check', 'install', 'uninstall', 'reconcile-absent'):
+            self.assertIn(cmd, help_res.stdout)
+        ver_res = subprocess.run(['node', str(cli), '--version'], shell=False,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+        self.assertEqual(ver_res.returncode, 0)
+        self.assertIn('0.2.20', ver_res.stdout)
+        empty_dir = self.base / 'empty-plan-dir'
+        empty_dir.mkdir()
+        bad_plan_dir = self.base / 'corrupt-plan-dir'
+        bad_plan_dir.mkdir()
+        (bad_plan_dir / 'plan.json').write_text('{not-json', encoding='utf-8')
+        for argv in (
+            ['prepare'],
+            ['prepare', '--workbench', str(self.root)],
+            ['prepare', '--python', sys.executable],
+            ['check'],
+            ['check', '--directory', str(empty_dir)],
+            ['uninstall', '--directory', str(bad_plan_dir)],
+        ):
+            with self.subTest(argv=argv):
+                res = subprocess.run(['node', str(cli), *argv], shell=False,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+                self.assertEqual(res.returncode, 2)
 
 
 class ProbeLayoutTests(unittest.TestCase):

@@ -4,7 +4,9 @@
 
 ## 当前版本
 
-本包为 **0.2.19 前置分支自动集成配套源码**。维护者本机已有配套安装与入口核对，真实多分支联合集成尚未完成验收；使用者仍须按自己的安装路径准备新资料并验证。`brain_plan` 可提出明确联合检查，用户批准原版本后，原主脑把已验收前置成果送入现有集成队列；检查通过仍需独立验收。原任务归属、权限与未知不重发保持。本次插件逻辑不变，以新版本绑定更新后的后台文件指纹；必须成组升级并加载新连接。详见[自动集成范围](../../docs/APPROVED_PLAN_INTEGRATION.md)、[批准计划](../../docs/APPROVED_PLAN.md)与[异常收尾限制](../../docs/INTEGRATION_RECOVERY.md)。
+本包为 **0.2.20 源码包**，在 0.2.19 插件运行时行为不变的前提下，将桌面安装器（`dsh_brain_desktop.py`）、配置生成器（`dsh_brain_plugin.py`）与 Node CLI（`tools/cli.cjs`）一并收进插件包，使已安装插件自带 `check`/`uninstall` 所需代码，同时保留工作台 `.local-worker` 现有入口可用。
+
+0.2.19 起的前置分支自动集成配套能力继续保留。维护者本机已有配套安装与入口核对，真实多分支联合集成尚未完成验收；使用者仍须按自己的安装路径准备新资料并验证。`brain_plan` 可提出明确联合检查，用户批准原版本后，原主脑把已验收前置成果送入现有集成队列；检查通过仍需独立验收。原任务归属、权限与未知不重发保持。详见[自动集成范围](../../docs/APPROVED_PLAN_INTEGRATION.md)、[批准计划](../../docs/APPROVED_PLAN.md)与[异常收尾限制](../../docs/INTEGRATION_RECOVERY.md)。
 
 保留 0.2.16 状态展示与自主派发、0.2.15 正式集成独立验收能力：普通新任务默认 workspace，files 只作预期交付；仅用户明确要求才启用文件白名单。配套工作台与正式读取区分执行、验收、收尾和集成，未知状态不追认为成功。`brain_accept_integration` 需要主脑检查实际副本与独立证据，后续阶段才可采用冻结提交；不自动更新原树、派发或重试。模型、权限和用户保存的并发保持。部署和原生 GUI 验收另记。
 
@@ -36,7 +38,27 @@ PowerShell 7 仍是本机依赖。解析器优先检查显式 `MODEL_DESK_PWSH`�
 
 需要包含本包和匹配后台的完整多agent协作工作台。完整源码里的 `docs/DSH_USAGE.md` 提供安装、升级、卸载命令；`docs/DSH_RELEASE.md` 给出配套版本与验收边界。在源码中它们位于本目录上两级的 `docs/`；独立 tgz 不包含这些源码文档。
 
-由工作台的 `.local-worker/dsh_brain_desktop.py` 按显式工作台、Python、DSH 可执行文件与 `DSH_HOME` 准备安装资料，再分别执行 `check`、`install`。安装前等待执行任务结束、完全退出 DSH；安装器不会替用户关闭或重启应用。
+由工作台的 `.local-worker/dsh_brain_desktop.py` 或插件包自带的 `tools/cli.cjs` 按显式工作台、Python、DSH 可执行文件与 `DSH_HOME` 准备安装资料，再分别执行 `check`、`install`。安装前等待执行任务结束、完全退出 DSH；安装器不会替用户关闭或重启应用。
+
+Node CLI（`tools/cli.cjs`，Node 20 CommonJS 单一入口）将参数原样转发给同包 `dsh_brain_desktop.py`，不自动重试、不启动服务、不写环境变量、不调用 registry：
+
+```powershell
+# 查看帮助与版本
+node integrations/dsh-brain/tools/cli.cjs --help
+node integrations/dsh-brain/tools/cli.cjs --version
+
+# 仅从仓库源码目录运行 prepare（须显式传 --workbench 与 --python 绝对路径）
+node integrations/dsh-brain/tools/cli.cjs prepare --output <资料目录> --workbench <工作台目录> --python <Python路径> --executable <DSH可执行文件> --home <DSH_HOME>
+
+# 其余命令从 <资料目录>/plan.json 读取 workbench 与 python
+node <插件目录>/tools/cli.cjs check --directory <资料目录>
+node <插件目录>/tools/cli.cjs uninstall --directory <资料目录>
+```
+
+使用边界：
+- `prepare` **只能从仓库源码运行**，不得从已安装插件副本打包。
+- 已安装插件副本自带的 `tools/cli.cjs` / `dsh_brain_desktop.py` **只用于 `check` / `uninstall`**（以及按原收据核查），通过 `--directory <资料目录>` 读取 `plan.json`。
+- **不得在 DSH 侧栏内执行安装、升级或卸载**；侧栏（`client.mjs`）只负责打开本地工作台入口。
 
 `prepare` 写一个新的、专属本机安装资料目录；`check` 连接已运行的工作台做无任务变更权限的预检。`install` / `uninstall` 才调用官方 desktop 包管理命令并维护自己的环境值。已有同名插件不被收养或覆盖；升级先使用原资料目录的收据卸载，再在新目录准备和安装。
 
@@ -44,16 +66,19 @@ PowerShell 7 仍是本机依赖。解析器优先检查显式 `MODEL_DESK_PWSH`�
 
 没有设置内联配置时，插件从 `MODEL_DESK_DSH_BRAIN_CONFIG` 读取唯一的本机 JSON 配置路径。安装器维护这一条 User 环境值；配置缺失时保持未启用，不猜项目或路径。公开包不含用户配置、账号或密钥。
 
-## 固定八文件
+## 固定十一文件
 
 | 文件 | 用途 |
 | --- | --- |
-| `package.json` | 包身份、版本及 Host/Client 声明 |
+| `package.json` | 包身份、版本、bin 及 Host/Client 声明（无 `scripts`） |
 | `index.cjs` | 主脑绑定、规则、工具作用域 |
 | `client.mjs` | 原生右侧工作台入口 |
 | `account.cjs` | 官方登录账户余额快照 |
 | `wakeup.cjs` | 原聊天固定引用通知 |
 | `cordis.patch.yml` | desktop 插件条目 |
+| `dsh_brain_desktop.py` | 桌面主脑插件安装器与校验入口（与 `.local-worker` 同名文件逐字节一致） |
+| `dsh_brain_plugin.py` | 本机 JSON 配置生成器（与 `.local-worker` 同名文件逐字节一致） |
+| `tools/cli.cjs` | Node 20 CommonJS 单一 CLI 入口（转发给 `dsh_brain_desktop.py`） |
 | `README.md` | 当前包说明 |
 | `LICENSE` | MIT 许可证 |
 

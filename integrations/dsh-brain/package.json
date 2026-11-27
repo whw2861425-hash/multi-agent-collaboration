@@ -1,11 +1,14 @@
 {
   "name": "model-desk-dsh-brain",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "private": true,
   "description": "Optional DSH native main-brain adapter for the local Model Desk workbench",
   "license": "MIT",
   "type": "commonjs",
   "main": "index.cjs",
+  "bin": {
+    "model-desk-dsh": "tools/cli.cjs"
+  },
   "exports": {
     ".": "./index.cjs",
     "./account": "./account.cjs",
@@ -27,7 +30,10 @@
     "client.mjs",
     "cordis.patch.yml",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "dsh_brain_desktop.py",
+    "dsh_brain_plugin.py",
+    "tools/cli.cjs"
   ],
   "peerDependencies": {
     "@deepseek-ai/dsh-mcp-client": "^0.2.1-rc.2"
