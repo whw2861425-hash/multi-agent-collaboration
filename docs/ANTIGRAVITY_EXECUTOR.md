@@ -124,3 +124,13 @@ git diff --name-status 54b74703..HEAD -- .local-worker ':(exclude).local-worker/
 运行版定向回归通过：`test_antigravity_worker`、`test_executor_contract`、`test_endpoint_readiness`、`test_execution_engines`、`test_panel_observability` 均为 OK；`node .local-worker/tests/test_panel_lifecycle.cjs` 通过 14 项。Edge 无头 DOM 渲染出 6 张执行端卡片，Antigravity 卡片包含 `data-endpoint-id="antigravity"`。
 
 已知限制：Antigravity 原生用量仍不可计量（`usage/subagent=unsupported`），因此维持逐任务 authorize 且启用强制金额/请求数上限时拒绝派发；取消任务的 `protection_verified=false` 属预期（发送后取消，未完成保护回执）；控制器阶段 `temporary_cleanup` 记为 `unknown`，以 worker 证据中的 `cleanup=closed` 为准。工作区信任提示的 TTY 路径仍待人工确认。
+
+## 每模型思考强度（ACP `thought_level`）
+
+基于 CLI 1.5.17 无推理空会话与 `acpx 0.19.5` 的 `runtime.setConfigOption({ handle, key, value })` 协议核实，工作台为 Antigravity 提供按模型独立保存的思考强度配置，并保持原生默认与旧记录兼容：
+
+- **目录读取（隔离空会话、无推理、不硬编码）**：刷新原生模型目录时在隔离临时 profile 的空会话中列出模型，并对目录模型通过 `session/set_config_option`（`configId=model`）读取 ACP 返回的 `configOptions` 中的 `thought_level` 支持项及该会话当时的 `currentValue`。切换模型时原生会话可能沿用此前档位，因此目录值仅表示探测时的观测，任务才会记录实际生效档位。工作台不按型号硬编码档位；若目录未返回或该模型无此选项，明确记录并展示为 **未知（`unknown`）** 或 **不可配置（`unconfigurable`）**，不虚构可选项。
+- **按模型保存与原生默认**：登记新模型或在已登记模型行内可查看目录返回的支持档位，并按模型单独保存显式档位或 **“原生默认”**（`default`）。旧模型行、旧目录与旧任务缺少该字段时兼容视为原生默认 / 未记录。
+- **任务快照与发送前核实**：控制器派发任务时将所选模型的思考强度冻结为任务快照（`antigravity_thought_level`），后续修改模型配置不会影响已排队任务。任务执行前，Node 桥先通过 `setConfigOption({ handle, key: 'model', value })` 切换并核对基座模型；若任务请求显式档位，再调用 `setConfigOption({ handle, key: 'thought_level', value })` 并核验 ACP 回执中的 `model` 与 `thought_level` 当前值。任一核实失败（不支持、不可用、未返回回执、回执档位不匹配或模型漂移）均在写入发送凭证和发起提示前退出，`prompt_attempted=false`、`outcome_unknown=false` 并保留会话关闭与文件保护边界。
+- **请求档位与 ACP 实际回执分别展示**：任务记录、可信观测与面板详情分别展示「任务请求思考强度」与「ACP 实际回执」（例如请求为 `原生默认` 而 ACP 观测回执为 `high`，或发送前核实失败时保留请求值与不匹配的回执值）。原生账户授权、文件保护和逐任务费用未知语义保持不变。
+- **验证边界**：离线回归由主脑独立运行，覆盖模拟 ACP `configOptions` 目录查询、显式档位切换与核实、发送前失败退出、任务快照隔离与旧配置兼容；真实 CLI 1.5.17 在本机登录账户下的端到端任务档位切换仍需人工/真机核验。

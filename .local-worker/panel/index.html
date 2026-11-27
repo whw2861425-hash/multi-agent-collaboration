@@ -239,7 +239,7 @@
         <h3 id="guide-h-quickstart">30 秒上手</h3>
         <ol class="guide-steps">
           <li><strong>选择项目</strong>：点击顶部“选择项目”，在系统文件夹选择器里绑定真实的本机项目目录。工作台不会猜测服务目录，任务记录按项目分别保存在 <code>.model-desk</code>。</li>
-          <li><strong>配置执行端 / 模型</strong>：在“执行端”区启用需要的执行端，添加本地自建服务（如 Ollama / LM Studio）或线上 API 模型；Codex 与 Antigravity 可在同一执行端登记多个原生模型（Codex 明确输入并诚实标记账户是否已验证；Antigravity 从真实目录选择），同时用于手动派发和自动候选。</li>
+          <li><strong>配置执行端 / 模型</strong>：在“执行端”区启用需要的执行端，添加本地自建服务（如 Ollama / LM Studio）或线上 API 模型；Codex 与 Antigravity 可在同一执行端登记多个原生模型（Codex 明确输入并诚实标记账户是否已验证；Antigravity 从真实目录选择并按模型保存思考强度或“原生默认”），同时用于手动派发和自动候选。</li>
           <li><strong>分派任务</strong>：点击右上角“＋ 分派任务”，写清目标、保留行为与验收条件；可先点击“预览选择 · 不调用模型”核对候选。</li>
           <li><strong>等待与独立验收</strong>：观察“任务动态”与详情日志。任务结束（<code>completed</code>）后，由主脑或人工检查实际改动与测试证据，再确认验收（<code>accepted</code>）。</li>
         </ol>
@@ -256,7 +256,7 @@
           <li><strong>项目栏</strong>：切换当前绑定项目，并打开该项目的“项目地图”“任务关系”“集成队列”或“＋ 新建目标”。</li>
           <li><strong>额度 / 余额条</strong>：顶部显示 DSH 登录账户余额。ChatGPT 账号的额度与重置时间可在 Codex 执行端卡片查看。</li>
           <li><strong>协作总开关与预算栏</strong>：控制“多 Agent 协作”总开关（开启后允许自动路由），查看今日按用量计算费用，点击“预算与权限”调整并行上限与限额。</li>
-          <li><strong>执行端区与任务动态</strong>：执行端卡片管理各执行器开关、当前模型、参与自动候选的模型身份与就绪诊断；任务动态按状态筛选列表，点击任一任务查看回复、改动文件、可信观测与执行日志。</li>
+          <li><strong>执行端区与任务动态</strong>：执行端卡片管理各执行器开关、当前模型、参与自动候选的模型身份、Antigravity 每模型思考强度与就绪诊断；任务动态按状态筛选列表，点击任一任务查看回复、改动文件、请求档位与 ACP 回执、可信观测与执行日志。</li>
         </ul>
         <div class="guide-actions">
           <button type="button" class="button secondary" data-guide-action="focus-models">定位到执行端区</button>

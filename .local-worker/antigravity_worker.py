@@ -34,6 +34,26 @@ CATALOG = 'antigravity-catalog.json'
 ATTEMPT = 'antigravity-prompt-attempted.flag'
 EVENTS = 'antigravity-native-events.jsonl'
 GUARD = 'antigravity-native-guard.cjs'
+THOUGHT_DEFAULT = 'default'
+THOUGHT_PATTERN = re.compile(r'[a-zA-Z0-9._-]{1,64}')
+THOUGHT_LABELS = {
+    'default': '原生默认',
+    'low': '低',
+    'medium': '中',
+    'high': '高',
+    'xhigh': '超高',
+    'max': '最高',
+    'off': '关闭',
+    'none': '关闭',
+}
+REASON_MESSAGES = {
+    'model_unavailable': 'Antigravity 当前会话未列出指定模型，发送前已停止',
+    'model_mismatch': 'Antigravity ACP 回执中的模型与任务快照不一致，发送前已停止',
+    'thought_level_unsupported': 'Antigravity 运行时不支持设置思考强度，发送前已停止',
+    'thought_level_unavailable': 'Antigravity 当前模型不支持请求的思考强度，发送前已停止',
+    'thought_level_unverified': 'Antigravity ACP 未返回可核实的思考强度回执，发送前已停止',
+    'thought_level_mismatch': 'Antigravity ACP 回执中的思考强度与任务请求不一致，发送前已停止',
+}
 
 
 @lru_cache(maxsize=4)
@@ -75,6 +95,70 @@ def catalog():
     return {'models': _native_models(raw.get('models')), 'status': raw['status']}
 
 
+def normalize_thought_level(value):
+    if value is None or value == '' or value == THOUGHT_DEFAULT:
+        return THOUGHT_DEFAULT
+    if not isinstance(value, str) or '..' in value or not THOUGHT_PATTERN.fullmatch(value):
+        raise ValueError('Antigravity 思考强度格式无效')
+    return value
+
+
+def _normalize_thought_catalog(raw):
+    if not isinstance(raw, dict):
+        return {'status': 'unknown', 'configurable': False, 'config_id': 'thought_level',
+                'default_value': None, 'options': [], 'levels': []}
+    options = []
+    seen = set()
+    raw_options = raw.get('options') if isinstance(raw.get('options'), list) else None
+    if raw_options is not None:
+        for opt in raw_options:
+            if isinstance(opt, str):
+                val, name = opt, opt
+            elif isinstance(opt, dict):
+                val, name = opt.get('value'), opt.get('name')
+            else:
+                continue
+            if (isinstance(val, str) and val != THOUGHT_DEFAULT and '..' not in val
+                    and THOUGHT_PATTERN.fullmatch(val) and val not in seen):
+                seen.add(val)
+                label = name[:80] if isinstance(name, str) and name else val
+                options.append({'value': val, 'name': label})
+    elif isinstance(raw.get('levels'), list):
+        for val in raw['levels']:
+            if (isinstance(val, str) and val != THOUGHT_DEFAULT and '..' not in val
+                    and THOUGHT_PATTERN.fullmatch(val) and val not in seen):
+                seen.add(val)
+                options.append({'value': val, 'name': val})
+    levels = [opt['value'] for opt in options]
+    raw_default = raw.get('default_value')
+    default_value = (raw_default if isinstance(raw_default, str) and '..' not in raw_default
+                     and THOUGHT_PATTERN.fullmatch(raw_default) and raw_default != THOUGHT_DEFAULT else None)
+    raw_id = raw.get('config_id')
+    config_id = (raw_id if isinstance(raw_id, str) and '..' not in raw_id
+                 and THOUGHT_PATTERN.fullmatch(raw_id) else 'thought_level')
+    if levels:
+        status = 'supported'
+    elif raw.get('status') == 'unconfigurable':
+        status = 'unconfigurable'
+    else:
+        status = 'unknown'
+    return {
+        'status': status,
+        'configurable': bool(levels),
+        'config_id': config_id,
+        'default_value': default_value,
+        'options': options,
+        'levels': levels,
+    }
+
+
+def thought_label(value):
+    if not value or value == THOUGHT_DEFAULT:
+        return THOUGHT_LABELS[THOUGHT_DEFAULT]
+    cn = THOUGHT_LABELS.get(value)
+    return f'{cn} / {value}' if cn else str(value)
+
+
 def _native_models(items):
     if not isinstance(items, list):
         raise ValueError('Antigravity 原生模型目录无效')
@@ -84,7 +168,11 @@ def _native_models(items):
             continue
         ident, label = item.get('modelId'), item.get('name')
         if isinstance(ident, str) and re.fullmatch(r'[a-zA-Z0-9._-]{1,128}', ident):
-            models[ident] = {'modelId': ident, 'name': label[:100] if isinstance(label, str) and label else ident}
+            models[ident] = {
+                'modelId': ident,
+                'name': label[:100] if isinstance(label, str) and label else ident,
+                'thought_level': _normalize_thought_catalog(item.get('thought_level')),
+            }
     return list(models.values())
 
 
@@ -98,6 +186,78 @@ def catalog_model(model_id):
     if not isinstance(model_id, str) or not model_id:
         return None
     return next((row for row in catalog()['models'] if row['modelId'] == model_id), None)
+
+
+def validate_thought_level(model_id, value, *, entry=None):
+    normalized = normalize_thought_level(value)
+    if normalized == THOUGHT_DEFAULT:
+        return THOUGHT_DEFAULT
+    row = entry if entry is not None else catalog_model(model_id)
+    if row is None:
+        raise ValueError('请先读取 Antigravity 模型目录并确认该模型支持的思考强度，或选择“原生默认”')
+    info = _normalize_thought_catalog(row.get('thought_level'))
+    if info['status'] == 'unknown':
+        raise ValueError('尚未读取该模型支持的思考强度；请刷新 Antigravity 原生模型目录，或选择“原生默认”')
+    if info['status'] == 'unconfigurable' or not info['levels']:
+        raise ValueError('当前目录未提供该模型可配置的思考强度；请使用“原生默认”')
+    if normalized not in info['levels']:
+        raise ValueError('模型 %s 不支持思考强度 %s；当前目录支持：%s' % (model_id, normalized, '、'.join(info['levels'])))
+    return normalized
+
+
+def model_thought_view(row, *, entry=None):
+    raw_saved = (row or {}).get('thought_level')
+    valid_syntax = True
+    try:
+        requested = normalize_thought_level(raw_saved)
+    except ValueError:
+        requested = str(raw_saved)
+        valid_syntax = False
+    if entry is None:
+        try:
+            entry = catalog_model((row or {}).get('model'))
+        except (OSError, ValueError):
+            entry = None
+    info = _normalize_thought_catalog(entry.get('thought_level') if isinstance(entry, dict) else None)
+    valid_for_catalog = valid_syntax and (requested == THOUGHT_DEFAULT or requested in info['levels'])
+    if requested == THOUGHT_DEFAULT:
+        if info['default_value']:
+            label = f"原生默认（目录观测：{thought_label(info['default_value'])}）"
+        else:
+            label = '原生默认'
+    else:
+        label = thought_label(requested)
+        if not valid_for_catalog:
+            label += '（目录未确认）'
+    if info['status'] == 'supported':
+        note = ('支持档位来自 Antigravity 隔离空会话真实目录；'
+                + (f"目录探测时的档位：{thought_label(info['default_value'])}。" if info['default_value'] else ''))
+    elif info['status'] == 'unconfigurable':
+        note = '当前目录返回该模型不可配置思考强度，仅可使用“原生默认”。'
+    else:
+        note = '尚未读取该模型支持的思考强度；请刷新 Antigravity 原生模型目录，或保持“原生默认”。'
+    return {
+        'requested': requested,
+        'is_default': requested == THOUGHT_DEFAULT,
+        'catalog_status': info['status'],
+        'configurable': info['configurable'],
+        'config_id': info['config_id'],
+        'default_value': info['default_value'],
+        'options': info['options'],
+        'levels': info['levels'],
+        'valid_for_catalog': valid_for_catalog,
+        'label': label,
+        'note': note,
+    }
+
+
+def task_thought_level(state):
+    if isinstance(state, dict) and 'antigravity_thought_level' in state:
+        return normalize_thought_level(state.get('antigravity_thought_level'))
+    native = state.get('antigravity') if isinstance(state, dict) and isinstance(state.get('antigravity'), dict) else None
+    if native and isinstance(native.get('thought_level'), dict) and 'requested' in native['thought_level']:
+        return normalize_thought_level(native['thought_level'].get('requested'))
+    return THOUGHT_DEFAULT
 
 
 def availability():
@@ -222,7 +382,7 @@ def _temporary_profile(prefix):
 def refresh_catalog():
     install = installation()
     with _temporary_profile('modeldesk-agy-catalog-') as temp:
-        job = _job(temp, install, 'catalog', 'catalog', 35)
+        job = _job(temp, install, 'catalog', 'catalog', 45)
         job['cancel_file'] = str(temp / 'unused-cancel.flag')
         events = []
         code = _drive(job, temp, events.append)
@@ -322,7 +482,20 @@ def run_task(run, state, model):
 def _run_task(run, state, model):
     import panel_server
     tracker = execution_result.Tracker('antigravity')
-    native = {'prompt_attempted': False, 'outcome_unknown': False, 'cleanup': 'not_created'}
+    requested_thought = THOUGHT_DEFAULT
+    native = {
+        'prompt_attempted': False,
+        'outcome_unknown': False,
+        'cleanup': 'not_created',
+        'thought_level': {
+            'requested': THOUGHT_DEFAULT,
+            'applied': None,
+            'verified': False,
+            'model': (model or {}).get('model'),
+            'source': 'pending',
+            'available_levels': [],
+        },
+    }
     output = []
     result = {}
     terminal = 'failed'
@@ -338,6 +511,22 @@ def _run_task(run, state, model):
         elif kind == 'session':
             native['session_id'] = event.get('id')
             registry.patch_task(run, antigravity_session_id=event.get('id'))
+        elif kind == 'thought_level':
+            receipt = {
+                'requested': requested_thought,
+                'applied': event.get('applied') if isinstance(event.get('applied'), str) and event.get('applied') else None,
+                'verified': bool(event.get('verified')),
+                'model': event.get('model') if isinstance(event.get('model'), str) and event.get('model') else model.get('model'),
+                'source': event.get('source') if isinstance(event.get('source'), str) and event.get('source') else 'unknown',
+                'available_levels': [
+                    val for val in (event.get('available_levels') or [])
+                    if isinstance(val, str) and '..' not in val and THOUGHT_PATTERN.fullmatch(val)
+                ],
+            }
+            native['thought_level'] = receipt
+            registry.patch_task(run, antigravity_thought_level=requested_thought,
+                                antigravity_thought_receipt=dict(receipt),
+                                antigravity=dict(native))
         elif kind == 'prompt_attempted':
             native.update(prompt_attempted=True, outcome_unknown=True)
             tracker.mark('execute', 'running', '向当前 ACP 会话发送任务')
@@ -365,6 +554,15 @@ def _run_task(run, state, model):
                     or (state.get('model') and model.get('model') != state.get('model'))
                     or (state.get('model_id') and model.get('id') and model.get('id') != state.get('model_id'))):
                 raise ValueError('Antigravity 任务与原生模型身份不匹配')
+            requested_thought = task_thought_level(state)
+            native['thought_level'] = {
+                'requested': requested_thought,
+                'applied': None,
+                'verified': False,
+                'model': model.get('model'),
+                'source': 'pending',
+                'available_levels': [],
+            }
             settings = workflow_settings.snapshot()
             panel_server.scope_gate(model, settings, task_id=state['id'], engine='antigravity')
             validate_task(state, settings)
@@ -378,21 +576,36 @@ def _run_task(run, state, model):
                 job.update(edit_policy)
                 job['files'] = _context_files(state, Path(job['cwd'])) if task_kind == 'chat' else []
                 job['revision'] = _configure_guard(Path(job['profile']))
-                job.update(model=model['model'], cancel_file=str(run / 'cancelled.flag'),
+                job.update(model=model['model'], thought_level=requested_thought,
+                           cancel_file=str(run / 'cancelled.flag'),
                            prompt_file=str(run / 'prompt.txt'), attempt_file=str(run / ATTEMPT),
                            guard_evidence=str(temp / 'guard-events.jsonl'))
                 tracker.mark('prepare', 'completed', '已准备隔离目录与原生保护')
                 native['cleanup'] = 'unknown'
-                registry.patch_task(run, antigravity=dict(native), execution_evidence=tracker.snapshot())
+                registry.patch_task(run, antigravity_thought_level=requested_thought,
+                                    antigravity_thought_receipt=dict(native['thought_level']),
+                                    antigravity=dict(native), execution_evidence=tracker.snapshot())
                 code = _drive(job, temp, on_event)
             native['prompt_attempted'] |= (run / ATTEMPT).exists()
             native['outcome_unknown'] = bool(native['prompt_attempted'] and result.get('outcome_unknown', True))
+            thought_receipt = native.get('thought_level') or {}
+            thought_ok = (
+                requested_thought == THOUGHT_DEFAULT
+                or (
+                    thought_receipt.get('verified') is True
+                    and thought_receipt.get('applied') == requested_thought
+                    and thought_receipt.get('model') == model['model']
+                    and thought_receipt.get('source') == 'acp_set_config_option'
+                )
+            )
             if result.get('status') == 'cancelled':
                 terminal = 'cancelled'
                 native['outcome_unknown'] = native['prompt_attempted']
             elif (code == 0 and result.get('status') == 'completed' and native['cleanup'] == 'closed'
-                  and native.get('protection_verified') is True):
+                  and native.get('protection_verified') is True and thought_ok):
                 terminal = 'completed'
+            elif code == 0 and result.get('status') == 'completed' and not thought_ok:
+                result = {'reason': 'thought_level_unverified'}
     except (OSError, ValueError, RuntimeError) as error:
         result = {'reason': str(error)}
         native['prompt_attempted'] |= (run / ATTEMPT).exists()
@@ -428,11 +641,15 @@ def _run_task(run, state, model):
     except OSError:
         tracker.fail('record', 'RECORD_WRITE_FAILED', '答复文件未能写入', source='persistence', category='recording')
     phase = {'completed': '执行完成', 'cancelled': '已取消', 'failed': 'Antigravity 执行失败'}[terminal]
+    raw_error = result.get('reason') or result.get('code') or ''
+    error_text = f'{REASON_MESSAGES[raw_error]}（{raw_error}）' if raw_error in REASON_MESSAGES else raw_error
     registry.patch_task(run, status=terminal, phase=phase, ended_at=registry.now(), changed_files=changed,
                         antigravity=native, answer=answer, exit_code=0 if terminal == 'completed' else 1,
                         antigravity_tool_mode='workspace-acp-v1' if task_kind == 'edit' else 'readonly-acp-v1',
+                        antigravity_thought_level=requested_thought,
+                        antigravity_thought_receipt=dict(native.get('thought_level') or {}),
                         summary='Antigravity 原生账户费用未知',
-                        error=result.get('reason') or result.get('code') or '',
+                        error=error_text,
                         execution_evidence=tracker.snapshot())
     try:
         delegation_policy.record_executor(run, {'completed': terminal == 'completed', 'changed_files': changed})

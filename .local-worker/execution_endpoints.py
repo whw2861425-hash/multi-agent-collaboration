@@ -157,7 +157,8 @@ def _prospective_multi_native_id(endpoint, model_name):
 
 
 def _register_multi_native(endpoint, payload, settings):
-    if not isinstance(payload, dict) or not payload or set(payload) - {'model', 'name', 'set_current', 'auto_candidate'}:
+    allowed_fields = {'model', 'name', 'set_current', 'auto_candidate', *({'thought_level'} if endpoint == 'antigravity' else ())}
+    if not isinstance(payload, dict) or not payload or set(payload) - allowed_fields:
         raise ValueError(LABELS[endpoint] + ' 原生模型登记参数无效')
     set_current = payload.get('set_current')
     if set_current is not None and type(set_current) is not bool:
@@ -169,6 +170,10 @@ def _register_multi_native(endpoint, payload, settings):
     upsert_body = {'provider': endpoint, 'model': payload.get('model')}
     if payload.get('name'):
         upsert_body['name'] = payload['name']
+    if endpoint == 'antigravity' and 'thought_level' in payload:
+        import antigravity_worker
+        upsert_body['thought_level'] = antigravity_worker.validate_thought_level(
+            payload.get('model'), payload.get('thought_level'))
     with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
         old = snapshot()
         if not old['readable']:
@@ -214,11 +219,38 @@ def _select_multi_native_current(endpoint, native_model, settings):
     return {'ok': True, 'endpoint': endpoint, **pref}
 
 
+def _update_antigravity_thought_level(payload, settings):
+    if (not isinstance(payload, dict) or not payload
+            or set(payload) - {'model_id', 'model', 'thought_level'}
+            or 'thought_level' not in payload
+            or not (payload.get('model_id') or payload.get('model'))):
+        raise ValueError('Antigravity 模型思考强度参数无效')
+    target_id = payload.get('model_id')
+    target_code = payload.get('model')
+    if target_id is not None and (not isinstance(target_id, str) or not target_id):
+        raise ValueError('Antigravity 模型标识无效')
+    if target_code is not None and (not isinstance(target_code, str) or not target_code):
+        raise ValueError('Antigravity 原生模型标识无效')
+    models = registry.list_models()['models']
+    row = next((m for m in models if m.get('provider') == 'antigravity'
+                and (not target_id or m.get('id') == target_id)
+                and (not target_code or m.get('model') == target_code)), None)
+    if row is None:
+        raise ValueError('未找到已登记的 Antigravity 模型')
+    updated = registry.upsert_antigravity_model(
+        {'provider': 'antigravity', 'model': row['model'], 'thought_level': payload['thought_level']},
+        row['id'],
+    )
+    return {'ok': True, 'endpoint': 'antigravity', 'model': updated}
+
+
 def update(endpoint, body, settings):
     if endpoint in MULTI_MODEL_NATIVE and isinstance(body, dict):
         if endpoint == 'antigravity' and body == {'refresh_native_models': True}:
             import antigravity_worker
             return antigravity_worker.refresh_catalog()
+        if endpoint == 'antigravity' and set(body) == {'model_thought_level'}:
+            return _update_antigravity_thought_level(body['model_thought_level'], settings)
         if set(body) == {'register_native_model'}:
             return _register_multi_native(endpoint, body['register_native_model'], settings)
         if set(body) == {'native_model'}:

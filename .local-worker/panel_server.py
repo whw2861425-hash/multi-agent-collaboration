@@ -544,6 +544,27 @@ def review_facts(task_id, attached=None):
     return None
 
 
+def _antigravity_thought(task):
+    if task.get('engine') != 'antigravity':
+        return None
+    native = task.get('antigravity') if isinstance(task.get('antigravity'), dict) else {}
+    receipt = (task.get('antigravity_thought_receipt')
+               if isinstance(task.get('antigravity_thought_receipt'), dict)
+               else native.get('thought_level') if isinstance(native.get('thought_level'), dict) else {})
+    requested = task.get('antigravity_thought_level') or receipt.get('requested')
+    if not requested:
+        requested = 'legacy_unset'
+    applied = receipt.get('applied') if isinstance(receipt.get('applied'), str) and receipt.get('applied') else None
+    return {
+        'requested': requested,
+        'applied': applied,
+        'verified': bool(receipt.get('verified')) if receipt else False,
+        'model': receipt.get('model') or task.get('model'),
+        'source': receipt.get('source') or ('legacy_unrecorded' if requested == 'legacy_unset' else 'unknown'),
+        'available_levels': list(receipt.get('available_levels') or []),
+    }
+
+
 def observability_view(task):
     """Normalized, read-only observability for one real task record."""
     task = task if isinstance(task, dict) else {}
@@ -593,6 +614,7 @@ def observability_view(task):
         "children": _children_summary(task, children, review_state=(review or {}).get("state")),
         "child_rows": children,
         "billing_boundary": _billing_boundary(task),
+        "antigravity_thought": _antigravity_thought(task),
         "request_output": route.get(SINGLE_REQUEST_KEY),
         "note": OBSERVABILITY_NOTE,
     })
@@ -678,6 +700,9 @@ def tree_view(project_view=None):
                     "engine": record.get("engine"),
                     "pi_session_id": record.get("pi_session_id"),
                     "pi_session_file": record.get("pi_session_file"),
+                    "antigravity_session_id": record.get("antigravity_session_id"),
+                    "antigravity_thought_level": record.get("antigravity_thought_level"),
+                    "antigravity_thought_receipt": record.get("antigravity_thought_receipt"),
                     "parent_task_id": record.get("parent_task_id"),
                     "rework_of": record.get("rework_of"),
                     "changed_files": record.get("changed_files") or entry.get("changed_files") or [],
@@ -1868,6 +1893,19 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
             route['warnings'] = [*(route.get('warnings') or []),
                                  'Codex 模型 %s 的当前 ChatGPT 账户可用性尚未经真实任务验证'
                                  % (selected_model.get('model') or selected_model.get('id') or '')]
+    if selected_model is not None and selected_model.get('provider') == 'antigravity':
+        import antigravity_worker
+        try:
+            preview_thought = antigravity_worker.normalize_thought_level(
+                rework_parent.get('antigravity_thought_level') if rework_parent is not None
+                else selected_model.get('thought_level'))
+            antigravity_worker.validate_thought_level(selected_model['model'], preview_thought)
+        except ValueError as error:
+            fail(str(error), route_data=route, access_info=task_access, binding_info=binding)
+        if isinstance(route.get('resolved'), dict):
+            route['resolved']['antigravity_thought_level'] = preview_thought
+            route['resolved']['antigravity_thought'] = antigravity_worker.model_thought_view(
+                {**selected_model, 'thought_level': preview_thought})
     route['binding'] = binding
     route['task_access'] = task_access
     route['note'] = '仅本地路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。'
@@ -2022,9 +2060,30 @@ def submit_task(body, trusted=None, authority=None, request_id='', *, prerequisi
     if engine in execution_engines.AGENTS and not execution_engines.availability(engine)['ready']:
         raise ValueError(execution_engines.LABELS[engine] + ' 执行器未就绪；不会切换到其他执行器')
     body['engine'] = engine
+    antigravity_snapshot = {}
     if engine == 'antigravity':
         import antigravity_worker
         antigravity_worker.validate_task({**body, 'kind': kind}, settings)
+        requested_thought = antigravity_worker.normalize_thought_level(
+            rework_parent.get('antigravity_thought_level') if rework_parent is not None
+            else model.get('thought_level'))
+        antigravity_worker.validate_thought_level(model['model'], requested_thought)
+        antigravity_snapshot = {
+            'antigravity_thought_level': requested_thought,
+            'antigravity': {
+                'prompt_attempted': False,
+                'outcome_unknown': False,
+                'cleanup': 'not_created',
+                'thought_level': {
+                    'requested': requested_thought,
+                    'applied': None,
+                    'verified': False,
+                    'model': model['model'],
+                    'source': 'pending',
+                    'available_levels': [],
+                },
+            },
+        }
     native_connection = None
     native_tool_mode = None
     native_tool_revision = None
@@ -2295,6 +2354,7 @@ def submit_task(body, trusted=None, authority=None, request_id='', *, prerequisi
             'model_identity': trusted_context.model.public(),
         }
     first_fields = {
+        **antigravity_snapshot,
         **zcode_snapshot,
         **codex_snapshot,
         'id': task_id, 'title': str(body.get("title") or prompt.splitlines()[0])[:100],
@@ -3452,8 +3512,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("模型标识不正确")
                 preference_only = (action == "save" and isinstance(body, dict)
                                    and set(body) == {"default_agent"})
-                if action in {"delete", "save"} and not preference_only and any(t.get("model_id") == model_id and t["status"] in {"queued", "running"} for t in public_tasks()):
+                thought_only = (action == "save" and isinstance(body, dict)
+                                and set(body) == {"thought_level"})
+                if action in {"delete", "save"} and not preference_only and not thought_only and any(t.get("model_id") == model_id and t["status"] in {"queued", "running"} for t in public_tasks()):
                     raise ValueError("这个模型还有任务，请等待完成或先停止任务")
+                if thought_only:
+                    existing_model = registry.get_model(model_id, require_enabled=False)
+                    if existing_model.get('provider') != 'antigravity':
+                        raise ValueError('仅 Antigravity 原生模型支持单独保存 thought_level')
+                    return self.send_json(registry.upsert_antigravity_model(
+                        {'provider': 'antigravity', 'model': existing_model['model'], 'thought_level': body['thought_level']},
+                        model_id))
                 if action == "agent-default" or preference_only:
                     # Preference-only atomic patch: no connection, secret,
                     # preset, price, scope or budget field can be touched.
