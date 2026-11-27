@@ -90,46 +90,47 @@ test('expired startup snapshot does not show a current registration or stale amo
   assert.equal(view.error, '');
 });
 
-test('panel HTML and client entry carry the display-only DSH context', () => {
+test('panel presents one DSH balance view and keeps the native sidebar URL contract', () => {
   assert.match(HTML, /id="usage-title"/);
   assert.match(HTML, /id="usage-source"/);
   assert.match(HTML, /id="project-global-note"/);
-  assert.match(APP, /const isDshHost=viewQuery\.get\('host'\)==='dsh'/);
+  assert.match(HTML, /<title>模型工作台<\/title>/);
+  assert.doesNotMatch(APP, /viewQuery\.get\('host'\)/);
   assert.match(APP, /function renderHostAccount\(\)/);
-  assert.match(APP, /state\.host_account=await api\('\/api\/host-account'/);
+  assert.match(APP, /state\.host_account=\(await api\('\/api\/state'\)\)\.host_account/);
   assert.match(CLIENT, /HOST_CONTEXT = 'dsh'/);
   assert.match(CLIENT, /searchParams\.set\('host', HOST_CONTEXT\)/);
-  // The host query is a display choice, not an authorization secret: the panel
-  // still uses its existing session credential for mutations.
   assert.doesNotMatch(CLIENT, /X-Panel-Token|fetch\(/);
 });
 
-test('Codex view still renders its quota windows rather than DSH wallet data', () => {
+test('DSH balance renders in the header and Codex quota in the executor card', () => {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, { setAttribute() {} });
     return elements.get(id);
   };
   const sandbox = {
-    isDshHost: false,
     codexUsagePending: false,
     state: { codex_usage: { status: 'ready', updated_at: new Date().toISOString(),
-      buckets: [{ name: 'Codex', windows: [{ remaining_percent: 62.5, window_minutes: 300 }] }] } },
+      buckets: [{ name: 'Codex', windows: [{ remaining_percent: 62.5, window_minutes: 300 }] }] },
+      host_account: { status: 'ready', fetched_at: new Date().toISOString(),
+        wallets: [{kind:'normal', currency:'CNY', balance:'12.34'}] } },
     $: element,
     setMarkup: (el, html) => { el.html = html; },
     escapeText: value => String(value),
-    hostAccountTime: () => '23:30',
     usageWindowLabel: () => '5 小时',
     usageResetTime: () => '重置时间',
-    renderHostAccount: () => { throw new Error('must not render DSH wallet in Codex'); },
   };
-  const from = APP.indexOf('function codexQuotaPresentation');
+  const from = APP.indexOf('function hostAccountTime');
   const to = APP.indexOf('// Global execution-model scope', from);
-  vm.runInNewContext(APP.slice(from, to) + '\nrenderUsage();', sandbox);
-  assert.equal(element('usage-title').textContent, 'GPT / Codex 额度');
-  assert.match(element('usage-windows').html, /剩余 62.5%/);
-  assert.match(element('usage-windows').html, /<progress value="62.5"/);
-  assert.equal(element('usage-source').hidden, true);
+  vm.runInNewContext(APP.slice(from, to) + '\nrenderHostAccount();', sandbox);
+  assert.equal(element('usage-title').textContent, 'DSH 登录账户余额');
+  assert.match(element('usage-windows').html, /12\.34/);
+  assert.doesNotMatch(element('usage-windows').html, /62.5%/);
+  assert.equal(element('usage-source').hidden, false);
+  const card=sandbox.renderCodexWallet(sandbox.state.codex_usage);
+  assert.match(card, /剩余 62.5%/);
+  assert.match(card, /<progress value="62.5"/);
   const pastReset = { remaining_percent: 62.5, resets_at: 100, window_minutes: 300 };
   const usage = { status: 'ready', updated_at: new Date(99_000).toISOString(),
     buckets: [{ name: 'Codex', windows: [pastReset] }] };

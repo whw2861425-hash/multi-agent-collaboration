@@ -316,11 +316,6 @@ let historyLoading=false, historySubmitting=false,historyGeneration=0;
 let recordsGoals=[],recordsGoalsError='',recordsGoalsLoading=false,recordsGoalsGeneration=0;
 // Per-document context. Never inherit a different tab's last selected project.
 const viewQuery=new URLSearchParams(window.location.search);
-// The DSH native right-sidebar entry adds host=dsh as a display-only context.
-// It never authorizes a mutation, selects a project or proves an identity.
-const isDshHost=viewQuery.get('host')==='dsh';
-const hostName=()=>isDshHost?'DSH':'Codex';
-const mainBrainName=()=>isDshHost?'DSH 主脑':'GPT';
 let rememberedPanelView=null;
 // Session storage belongs to this HTTP panel tab, never a global last-project.
 // A new MCP entry without trustworthy context stays unbound and offers explicit recovery.
@@ -328,7 +323,6 @@ if(!window.modelDeskHost&&!viewQuery.has('project')&&!viewQuery.has('view')){
   try{const saved=JSON.parse(sessionStorage.getItem('model-desk.panel-view'));if(saved?.mode==='project'&&typeof saved.project==='string')rememberedPanelView=saved;}catch{}
 }
 let projectView=window.modelDeskInitialView|| (viewQuery.get('project')?{mode:'project',project:viewQuery.get('project')}:viewQuery.get('view')==='all'?{mode:'all',project:null}:rememberedPanelView||{mode:'unbound',project:null});
-if(isDshHost)document.title='模型工作台 · DSH';
 let viewEpoch=0;
 const approvedPlanUI=window.ModelDeskApprovedPlan?.create({api,getView:()=>({...projectView}),toast});
 const projectMapUI=window.ModelDeskProjectMap?.create({api,getView:()=>({...projectView}),getTasks:()=>state.tasks||[],toast});
@@ -653,7 +647,7 @@ async function api(path, body, view=projectView) {
     response=await send(credential);data=await response.json();checkView();
   }
   if (!response.ok) throw new Error(window.modelDeskHost&&sessionRejected(response,data)?
-    `插件连接认证尚未恢复，请重启 ${hostName()} 后重新打开模型工作台。`:data.error||`请求失败：${response.status}`);
+    '插件连接认证尚未恢复，请重新打开模型工作台。':data.error||`请求失败：${response.status}`);
   return data;
 }
 function toast(message, error=false) {
@@ -943,7 +937,7 @@ function hostAccountPresentation(account,now=Date.now()){
     error:!timedOut&&typeof value.error==='string'&&value.error!==message?value.error:'',
     stale,
     sourceText:'来源：DSH 官方登录账户 · 与执行模型 API 账户分开',
-    refreshNote:'更新显示只读取最近同步的余额；账户约每 2 分钟自动同步。',
+    refreshNote:'更新显示只读取最近同步的 DSH 余额，DSH 登录后约每 2 分钟同步一次。',
   };
 }
 function renderHostAccount(){
@@ -952,7 +946,6 @@ function renderHostAccount(){
   if(bar)bar.setAttribute('aria-label','DSH 登录账户余额');
   $('usage-title').textContent=shown.title;
   $('usage-title').title='DSH 登录账户的官方余额；不是模型 API Key 余额或 GPT / Codex 额度';
-  $('usage-refresh').disabled=false;
   $('usage-refresh').textContent='更新显示';
   $('usage-refresh').title=shown.refreshNote;
   $('usage-status').textContent=shown.statusText;
@@ -1000,34 +993,15 @@ function renderCodexWallet(usage){
   const busy=codexUsagePending||usage?.refreshing;
   return `<div class="endpoint-wallet codex-wallet"><div><span>ChatGPT 账号共享额度</span><button type="button" class="text-button" data-codex-usage ${busy?'disabled':''}>${busy?'读取中…':'刷新额度'}</button></div><small>${escapeText(shown.statusText)}</small><div class="usage-windows">${renderCodexQuotaRows(shown)}</div>${usage?.error?`<small role="status">${escapeText(usage.error)}</small>`:''}</div>`;
 }
-function renderUsage(){
-  if(isDshHost){renderHostAccount();return;}
-  const usage=state.codex_usage;
-  const bar=$('usage-bar');
-  if(bar)bar.setAttribute('aria-label','GPT Codex 额度');
-  $('usage-title').textContent='GPT / Codex 额度';
-  $('usage-title').title='当前 Codex 登录账号的共享额度，不是 API 余额或当前聊天的 token 数';
-  $('usage-refresh').title='';
-  $('usage-source').hidden=true;
-  $('usage-source').textContent='';
-  const busy=codexUsagePending||usage?.refreshing;
-  $('usage-refresh').disabled=!!busy;
-  $('usage-refresh').textContent=busy?'读取中…':'刷新';
-  const shown=codexQuotaPresentation(usage);
-  $('usage-status').textContent=shown.statusText;
-  setMarkup($('usage-windows'),renderCodexQuotaRows(shown));
-  $('usage-error').hidden=!usage?.error;
-  $('usage-error').textContent=usage?.error||'';
-}
 async function refreshCodexUsage(){
   if(codexUsagePending||state.codex_usage?.refreshing)return;
   codexUsagePending=true;
-  renderModels();renderUsage();
+  renderModels();
   try{
     state.codex_usage=await api('/api/codex-usage/refresh',{});
     if(!state.codex_usage.refreshing)toast('刚刚已查询，请稍后刷新。');
   }catch(error){if(!error.stale)toast(error.message,true);}
-  finally{codexUsagePending=false;renderModels();renderUsage();}
+  finally{codexUsagePending=false;renderModels();}
 }
 // Global execution-model scope, mirrored from the backend enum.  Unknown or
 // missing values fall back to 'all' so an older panel state can never hide a
@@ -1045,8 +1019,8 @@ function scopeHintText(value=scopeValue()){
 function renderWorkflow(){
   const w=state.workflow||{enabled:false,paid_allowed:false};
   if(!$('workflow-toggle').disabled)$('workflow-toggle').checked=!!w.enabled;
-  $('workflow-mode').textContent=w.enabled?'已开启 · 自动路由':`已关闭 · ${hostName()} 默认`;
-  $('workflow-description').textContent=w.enabled?`${mainBrainName()} 定目标与独立验收，执行 Agent 自主调查、设计、实现和测试。`:`${hostName()} 按默认方式工作；手动分派仍可使用。`;
+  $('workflow-mode').textContent=w.enabled?'已开启 · 自动路由':'已关闭';
+  $('workflow-description').textContent=w.enabled?'主控设定目标并独立验收，执行端负责完成任务。':'关闭时仍可手动分派任务。';
   const d=w.daily||{};
   const settled=settledCost(d.settled_cny,!!d.has_actual);
   const extra=[];
@@ -1307,8 +1281,8 @@ function completionWaitText(task, nowMs=Date.now()) {
   if(wait.listener_status==='stopped')return '自动通知已暂停 · 执行任务未被取消';
   const heartbeat=Date.parse(wait.heartbeat_at||'');
   if(['starting','listening','waiting_chat_idle'].includes(wait.listener_status)&&(!Number.isFinite(heartbeat)||nowMs-heartbeat>30000))return task.status==='completed'?'执行已结束 · 通知状态未确认':'等待状态未确认 · 请检查后台监听';
-  if(wait.phase==='reviewing')return `执行已结束 · ${mainBrainName()} 正在独立验收`;
-  if(task.status==='completed')return wait.phase==='waiting_chat_idle'?'执行已结束 · 等待通知':`执行已结束 · 待 ${mainBrainName()} 独立验收`;
+  if(wait.phase==='reviewing')return '执行已结束 · 主控正在独立验收';
+  if(task.status==='completed')return wait.phase==='waiting_chat_idle'?'执行已结束 · 等待通知':'执行已结束 · 待主控独立验收';
   if(wait.phase==='needs_attention')return '需要处理 · 请检查原任务';
   return '正在等待执行模型完成';
 }
@@ -1463,7 +1437,7 @@ async function refreshState() {
     const fresh=await api('/api/state');if(epoch!==viewEpoch)return;if(!fresh.view||fresh.view.mode!==projectView.mode)throw new Error('服务尚未识别项目视图，请重新打开或升级工作台连接');state=fresh;state.tree=tree;state.observability=observability;
     if(state.view)projectView=state.view;savePanelBinding();renderProjectView();renderExecutionActivity();
     if(!selectedTask&&state.tasks.length)selectedTask=state.tasks[0].id;
-    renderModels();renderEndpointDialog();renderUsage();renderWorkflow();renderTasks();renderDetail();
+    renderModels();renderEndpointDialog();renderHostAccount();renderWorkflow();renderTasks();renderDetail();
     try{
       const nextTree=await api('/api/tree');
       if(!nextTree||nextTree.error||!Array.isArray(nextTree.goals))throw new Error(nextTree?.error||'返回内容缺少目标列表');
@@ -1697,11 +1671,11 @@ $('agent-entry-save').onclick=async()=>{
   }
 };
 $('usage-refresh').onclick=async()=>{
-  if(!isDshHost)return refreshCodexUsage();
   const button=$('usage-refresh');button.disabled=true;
   try{
-    state.host_account=await api('/api/host-account',undefined);
-    renderUsage();
+    // /api/state already exposes the same public snapshot in both transports.
+    state.host_account=(await api('/api/state')).host_account;
+    renderHostAccount();
     toast('已读取最近的 DSH 余额快照。');
   }
   catch(error){toast(error.message,true);}
@@ -2342,12 +2316,6 @@ function focusAndScroll(target,fallbackSelector=null){
 function openGuideDialog(opener=null,sectionId=null){
   const dialog=$('guide-dialog');
   if(!dialog)return;
-  const hostNote=$('guide-host-note');
-  if(hostNote){
-    hostNote.textContent=isDshHost
-      ?'当前处于 DSH 宿主视图（?host=dsh）：顶部余额条显示 DSH 登录账户快照，与执行模型 API 余额分开。'
-      :'当前处于标准 / Codex 宿主视图：顶部额度条显示 GPT / Codex 登录账号共享额度。';
-  }
   renderOnboarding();
   showDialogModal(dialog,opener||$('guide-open'));
   if(sectionId){
