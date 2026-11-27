@@ -215,6 +215,8 @@ function renderEndpointCards(){
       <div class="endpoint-enable-row"><span class="subtle">${escapeText(runtime.version||'版本未确认')}${runtime.access_mode?' · '+(runtime.access_mode==='full'?'完全访问':'项目范围'):''}</span><button type="button" role="switch" aria-checked="${endpoint.enabled}" aria-label="启用${escapeText(endpoint.name)}" class="endpoint-toggle" data-endpoint-toggle="${endpoint.id}" ${endpointSaving||!data.readable?'disabled':''}><span class="endpoint-switch" aria-hidden="true"></span>${endpoint.enabled?'已启用':'已禁用'}</button></div>
       <div class="endpoint-current"><span class="label">${isMultiNative?'当前模型':native?'指定原生模型':'当前模型 · 自动路由'}</span><strong>${escapeText(name)}</strong><div class="model-code">${escapeText(modelCode)}</div>${isMultiNative?`<div class="subtle" data-endpoint-auto-summary="${endpoint.id}" title="${escapeText(autoTitle||autoIdentitySummary)}">自动候选（${autoList.length}/${group.length}）：${escapeText(autoIdentitySummary)}</div>`:''}</div>
       ${wallet}<div class="endpoint-status">${status}<button type="button" class="text-button" data-endpoint-diagnose="${endpoint.id}" aria-haspopup="dialog">查看诊断</button></div>
+      ${diagnostic?.connectivity?.blocked?`<p class="subtle">连接状态：${escapeText(diagnostic.connectivity.label||'近期连接测试失败')}</p>`:''}
+      ${diagnostic?.concurrency?.currently_blocked?`<p class="subtle">并发占用：${diagnostic.concurrency.blocking_count||0} 项</p>`:''}
       ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
       ${jobs.length?`<p class="field-hint">${jobs.length} 个本项目活动任务 · 当前诊断不改变任务状态</p>`:''}
       <button type="button" class="button secondary endpoint-expand" data-endpoint-expand="${endpoint.id}" aria-haspopup="dialog" aria-controls="endpoint-dialog" aria-expanded="${activeEndpoint===endpoint.id}">参数设置<span aria-hidden="true">↗</span></button>
@@ -237,6 +239,78 @@ function endpointConnections(endpoint){
         <div class="endpoint-settings-actions"><button type="button" class="text-button" data-endpoint-add="${endpoint.id}">＋ 添加模型</button><button type="button" class="text-button" data-endpoint-parameters="${endpoint.id}">运行参数</button></div>`}
 `;
 }
+function connectivityTone(conn){
+  const st=conn?.state;
+  if(['observed_ok','local_channel_observed'].includes(st))return 'online';
+  if(['failed_fresh','channel_unavailable'].includes(st))return 'failed';
+  if(['failed_stale','reachability_failed','partial_failed_fresh','auto_connect_pending',
+      'observed_task_fault_fresh','observed_task_fault_stale','observed_task_fault_unknown_age',
+      'partial_observed'].includes(st))return 'queued';
+  return 'unknown';
+}
+function renderConnectivitySection(conn,title='已观察连接状态'){
+  if(!conn||typeof conn!=='object')return '';
+  const tone=connectivityTone(conn);
+  const label=conn.label||'连接状态未知';
+  const detail=conn.detail||conn.reason||'';
+  const checkedAt=conn.checked_at?`上次检查：${clock(conn.checked_at)}`:'';
+  const ageText=typeof conn.age_seconds==='number'&&Number.isFinite(conn.age_seconds)?`（约 ${Math.max(0,Math.round(conn.age_seconds))} 秒前）`:'';
+  const fault=conn.recent_task_fault;
+  const faultText=fault?`近期任务记录：${fault.task_id||'历史任务'} · ${fault.label||fault.reason||'连接故障'}${fault.fresh===true?'（新鲜期内，仅提示未熔断）':fault.stale?'（已过新鲜期）':'（时间未知，仅提示）'}`:'';
+  const models=Array.isArray(conn.models)?conn.models:[];
+  const modelsMarkup=models.length?`<ul class="rp-candidate-list">${models.map(item=>{
+    const ver=item.account_verification?codexVerificationInfo({account_verification:item.account_verification}):null;
+    return `<li class="rp-candidate"><div class="rp-candidate-head">${badge(connectivityTone(item),item.label||'连接状态未知')}<strong>${escapeText(item.model_name||item.model_id)}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${ver?badge(ver.verified?'online':'unknown',ver.label):''}${item.enabled===false?badge('cancelled','已停用'):''}</div>${item.reason?`<p class="rp-candidate-reason">${escapeText(item.reason)}</p>`:''}</li>`;
+  }).join('')}</ul>`:'';
+  return `<div class="rp-section rp-connectivity">
+    <div class="rp-section-title"><span>${escapeText(title)}</span>${badge(tone,label)}${checkedAt?`<span class="subtle">${escapeText(checkedAt+ageText)}</span>`:''}</div>
+    ${detail?`<p class="rp-candidate-reason">${escapeText(detail)}</p>`:''}
+    ${faultText?`<p class="rp-note">${escapeText(faultText)}</p>`:''}
+    ${modelsMarkup}
+    ${conn.note?`<p class="rp-note">${escapeText(conn.note)}</p>`:''}
+  </div>`;
+}
+function renderConcurrencySection(conc,title='共享资源与并行容量'){
+  if(!conc||typeof conc!=='object')return '';
+  const cap=Number.isFinite(conc.capacity)?conc.capacity:1;
+  const active=Number.isFinite(conc.active_reservations)?conc.active_reservations:0;
+  const stateTone=conc.state==='registry_unreadable'?'failed':conc.currently_blocked?'queued':cap===1?'unknown':'online';
+  const stateLabel=conc.state==='registry_unreadable'?'资源注册表异常':conc.currently_blocked?'需排队等待':cap===1?'默认串行（上限 1）':'当前容量可用';
+  const scope=conc.shared_resource||conc.resource_scope||null;
+  const blockingCount=Number.isInteger(conc.blocking_count)?conc.blocking_count:0;
+  const reasons=Array.isArray(conc.serial_reasons)?conc.serial_reasons:[];
+  const blocking=Array.isArray(conc.blocking_reasons)?conc.blocking_reasons:[];
+  const semantic=conc.parallel_semantic||null;
+  return `<div class="rp-section rp-concurrency">
+    <div class="rp-section-title"><span>${escapeText(title)}</span>${badge(stateTone,stateLabel)}<span class="subtle">全局容量 ${active} / ${cap}</span></div>
+    ${semantic?.summary?`<p class="rp-access-summary">${escapeText(semantic.summary)}</p>`:''}
+    <div class="rp-access-meta">${scope?.label?`<span>共享资源：${escapeText(scope.label)}</span>`:''}${semantic?.project_mode?`<span>项目占用：${semantic.workspace_isolated?'隔离 Git 工作区（可并行）':semantic.project_mode==='shared'?'共享项目（只读 / 隔离）':'独占项目锁（同项目串行）'}</span>`:''}${blockingCount?`<span>冲突任务数：${blockingCount}</span>`:''}</div>
+    ${blocking.length?`<ul class="endpoint-diagnostic-issues">${blocking.map(r=>`<li><strong>${escapeText(r.label)}</strong>：${escapeText(r.detail||'')}</li>`).join('')}</ul>`:''}
+    ${reasons.length?`<ul class="endpoint-diagnostic-issues">${reasons.map(r=>`<li><strong>${escapeText(r.label)}</strong>：${escapeText(r.detail||'')}</li>`).join('')}</ul>`:''}
+    ${conc.note?`<p class="rp-note">${escapeText(conc.note)}</p>`:''}
+  </div>`;
+}
+function renderAlternativesSection(alternatives,note=''){
+  const list=Array.isArray(alternatives)?alternatives:[];
+  if(!list.length&&!note)return '';
+  const itemsMarkup=list.length?`<ul class="rp-candidate-list">${list.map(item=>{
+    const itemVer=item.provider==='codex'?codexVerificationInfo({account_verification:item.account_verification}):null;
+    const conn=item.connectivity;
+    const conc=item.concurrency;
+    const costText=item.estimated_cost_cny===null||item.estimated_cost_cny===undefined?'原生额度 · 费用未知':`预计 ${money(item.estimated_cost_cny)}`;
+    const resourceTag=conc?.currently_blocked?badge('queued','当前需排队'):item.shares_primary_resource?badge('unknown','同账号/同后端互斥'):badge('online','独立端点');
+    return `<li class="rp-candidate is-eligible">
+      <div class="rp-candidate-head">${badge('queued','只读备选')}<strong>${escapeText(item.model_name||item.model_id)}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}${conn?badge(connectivityTone(conn),conn.label||'连接状态未知'):''}${resourceTag}<span class="rp-candidate-agent">${escapeText(item.agent_label||item.engine||'未解析')}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}<span class="rp-candidate-access">${escapeText(costText)}</span></div>
+      <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
+    </li>`;
+  }).join('')}</ul>`:'';
+  return `<div class="rp-section rp-alternatives">
+    <div class="rp-section-title"><span>可用备选（只读 · 不自动切换）</span><span class="subtle">${list.length} 个</span></div>
+    ${itemsMarkup}
+    ${note?`<p class="rp-note">${escapeText(note)}</p>`:''}
+  </div>`;
+}
+
 function renderEndpointDialog(force=false){
   if(!activeEndpoint)return;
   const row=state.execution_endpoints?.rows.find(e=>e.id===activeEndpoint);
@@ -253,6 +327,8 @@ function renderEndpointDialog(force=false){
   const d=row.diagnostic,proof=d?.schema===1;
   setMarkup($('endpoint-diagnostics'),proof?`<p class="field-hint">只读本地预检 · 不调用模型，不自动修复设置</p><h3>${escapeText(d.label)}</h3><p>${escapeText(d.detail)}</p>
     ${(d.issues||[]).length?`<ul class="endpoint-diagnostic-issues">${d.issues.map(i=>`<li><strong>${escapeText(i.label)}</strong><p>${escapeText(i.detail)}</p><p><b>处理建议：</b>${escapeText(i.next_step)}</p></li>`).join('')}</ul>`:`<p><b>下一步：</b>${escapeText(d.next_step)}</p>`}
+    ${renderConnectivitySection(d.connectivity,'已观察连接状态')}
+    ${renderConcurrencySection(d.concurrency,'共享资源与并行容量')}
     <p class="field-hint">${escapeText(d.note)}</p>`:'<h3>诊断信息暂不可用</h3><p>当前后台未提供结构化诊断；请核对配套后台版本与工具连接。这里不会发送模型测试请求。</p>');
 }
 function openEndpointDialog(id){
@@ -1860,6 +1936,10 @@ function renderRoutePreview(route, isError=false, fallbackError=''){
     ${access.note?`<p class="rp-note">${escapeText(access.note)}</p>`:''}
   </div>`:'';
 
+  const connectivityMarkup=renderConnectivitySection(data?.connectivity,'已观察连接状态');
+  const concurrencyMarkup=renderConcurrencySection(data?.concurrency,'共享资源与并行容量');
+  const alternativesMarkup=renderAlternativesSection(data?.alternatives,data?.alternatives_note||'');
+
   const warnings=Array.isArray(data?.warnings)?data.warnings.filter(Boolean):[];
   const warningsMarkup=warnings.length?`<div class="rp-section rp-warnings"><div class="rp-section-title"><span>注意事项</span></div><ul>${warnings.map(item=>`<li>${escapeText(item)}</li>`).join('')}</ul></div>`:'';
 
@@ -1882,8 +1962,10 @@ function renderRoutePreview(route, isError=false, fallbackError=''){
         :'执行 Agent 未解析';
       const itemModel=item.model_id?state.models.find(m=>m.id===item.model_id):null;
       const itemVer=(item.provider||itemModel?.provider)==='codex'?codexVerificationInfo({account_verification:item.account_verification||itemModel?.account_verification}):null;
+      const itemConn=item.connectivity;
+      const itemScope=item.resource_scope;
       return `<li class="rp-candidate ${stateClass}">
-        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}</div>
+        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}${itemConn?badge(connectivityTone(itemConn),itemConn.label||'连接状态未知'):''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}${itemScope?.label?`<span class="rp-candidate-access">${escapeText(itemScope.label)}</span>`:''}</div>
         <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
       </li>`;
     }).join('')}</ul>
@@ -1893,7 +1975,7 @@ function renderRoutePreview(route, isError=false, fallbackError=''){
   box.innerHTML=`<div class="rp-card ${selected?'is-ok':'is-error'}">
     <div class="rp-head">${badge(selected?'online':'failed',selected?'已选中':'未选中 · 无可用候选')}<span class="rp-mode">${escapeText(modeLabel)}</span></div>
     <p class="rp-reason">${escapeText(headline)}</p>
-    ${resolvedMarkup}${accessMarkup}${warningsMarkup}${candidatesMarkup}
+    ${resolvedMarkup}${accessMarkup}${connectivityMarkup}${concurrencyMarkup}${alternativesMarkup}${warningsMarkup}${candidatesMarkup}
     <p class="rp-foot">${escapeText(footNote)}</p>
   </div>`;
 }

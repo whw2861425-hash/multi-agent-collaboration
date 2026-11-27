@@ -1482,6 +1482,203 @@ def _clean_readonly_files(project_path, requested):
     return cleaned
 
 
+def _preview_candidate_gate(engine, model, kind, routing_body, files, readonly_files, *,
+                            project_resolved=None, link_parent=None, stage_limited=False,
+                            require_brain_agent=False, readiness_fn):
+    """Run the exact post-route hard gates shared by preview selection and alternatives."""
+    if require_brain_agent and engine not in execution_engines.AGENTS:
+        raise ValueError('主脑派发需要 Agent 执行器，当前模型解析到 %s；不会静默回退' % engine)
+    task_access = model_router.describe_task_access(
+        kind, engine, routing_body.get('write_scope'),
+        files=files, readonly_files=readonly_files,
+        parent=link_parent, stage_limited=stage_limited)
+    if engine not in execution_engines.ENGINES or (engine == 'direct' and kind != 'chat') or (engine == 'aider' and kind != 'edit'):
+        raise ValueError('执行器与任务类型不匹配')
+    if engine in execution_engines.AGENTS:
+        readiness = readiness_fn(engine)
+        if not readiness.get('ready'):
+            raise ValueError(execution_engines.LABELS[engine] + ' 执行器未就绪；不会切换到其他执行器')
+    if engine == 'pi' and not routing_body.get('project'):
+        raise ValueError('Pi 任务请先选择项目目录；不能猜测当前项目')
+    workspace_plan = None
+    if kind == 'edit' and project_resolved is not None and engine in execution_engines.AGENTS:
+        workspace_plan = workspace_plan_for(
+            engine, kind, str(project_resolved), files, link_parent, routing_body.get('test_command'))
+    if engine == 'antigravity' and kind == 'edit':
+        import antigravity_worker
+        antigravity_worker.validate_workspace(workspace_plan)
+    if engine in execution_engines.AGENTS and kind == 'chat':
+        requested = readonly_files or files
+        project_path = Path(str(routing_body.get('project') or ''))
+        if routing_body.get('project'):
+            if not project_path.is_absolute() or not project_path.is_dir():
+                raise ValueError('项目文件夹需要是已存在的绝对路径')
+            _clean_readonly_files(project_path.resolve(), requested)
+        elif requested:
+            raise ValueError('只读上下文文件需要与项目文件夹一起提供')
+    if kind == 'edit' and not files and engine not in execution_engines.AGENTS:
+        raise ValueError('原生任务可填写 0 到 30 个预期交付文件；其他执行端仍需至少一个文件')
+    if kind == 'edit' and not files and task_access['write_scope'] in ('declared_files', 'legacy'):
+        raise ValueError('明确限定文件或历史任务至少需要一个文件；不会猜测或放宽范围')
+    if model is not None:
+        thinking_config.validate(model)
+        if engine == 'aider' and model.get('thinking_level', 'default') != 'default':
+            raise ValueError('可调思考等级目前适用于 DSH 与直接咨询，Aider 请使用默认等级')
+    return task_access, workspace_plan
+
+
+def _preview_concurrency_for(engine, model, kind, routing_body, settings, *, workspace_plan=None,
+                             link_parent=None, readiness_fn, reservations, res_error):
+    probe_state = {
+        'id': '__preview__',
+        'model_id': model.get('id') if isinstance(model, dict) else '',
+        'engine': engine,
+        'kind': kind,
+        'project': routing_body.get('project') or '',
+        'workspace': workspace_plan,
+    }
+    if engine == 'workbuddy':
+        probe_state['workbuddy_tool_mode'] = (
+            link_parent.get('workbuddy_tool_mode') if isinstance(link_parent, dict) else 'native-development-v1')
+    elif engine == 'zcode':
+        probe_state['zcode_tool_mode'] = (
+            link_parent.get('zcode_tool_mode') if isinstance(link_parent, dict) else 'zcode-native-v1')
+    runtime = readiness_fn(engine) if engine in execution_engines.AGENTS else {}
+    connection = runtime.get('configuration_values') if isinstance(runtime, dict) else None
+    return execution_resources.inspect_concurrency(
+        probe_state, model, settings, connection=connection,
+        reservations=reservations, registry_error=res_error)
+
+
+def _preview_alternatives(*, mode, route, routing_body, routing_data, settings, tasks, task_conn_obs,
+                          daily_cost, kind, files, readonly_files, project_resolved, link_parent,
+                          stage_limited, require_brain_agent, readiness_fn, reservations, res_error,
+                          primary_model_id=None, primary_resource=None):
+    """Collect read-only available alternatives that pass every existing hard gate."""
+    if link_parent is not None:
+        return [], '续接或整改任务保持原模型与原执行 Agent 绑定，不列出替换备选；如需更换模型请新建任务。'
+
+    import execution_endpoints
+    endpoint_controls = execution_endpoints.snapshot()
+    if not endpoint_controls['readable']:
+        return [], '执行端配置不可读，未列出可用备选。'
+    if mode == 'auto' and (not settings.get('enabled') or not settings.get('readable', True)):
+        return [], '协作总开关已关闭，不列出自动路由备选。'
+    try:
+        req = route.get('requirements') if isinstance(route, dict) and isinstance(route.get('requirements'), dict) else model_router.requirements(routing_body)
+    except ValueError:
+        return [], '当前任务参数未通过基础校验，未列出可用备选。'
+    if settings.get('enforce_model_call_limit', True) and req['expected_calls'] > settings['max_model_calls']:
+        return [], '预计请求次数超过任务硬上限，不列出可用备选（不会绕过限制）。'
+
+    model_index = {m.get('id'): m for m in routing_data.get('models') or [] if isinstance(m, dict) and m.get('id')}
+    pool = []
+    if mode == 'auto':
+        if isinstance(route, dict) and isinstance(route.get('candidates'), list):
+            for item in route['candidates']:
+                if not isinstance(item, dict) or not item.get('eligible'):
+                    continue
+                mid = item.get('model_id')
+                if not mid or mid == primary_model_id:
+                    continue
+                src = model_index.get(mid)
+                if src is not None:
+                    pool.append((item, src))
+    else:
+        for src in routing_data.get('models') or []:
+            mid = src.get('id')
+            if not mid or mid == primary_model_id:
+                continue
+            if req.get('failed_model_ids') and mid in req['failed_model_ids']:
+                continue
+            if req.get('eligible_model_ids') is not None and mid not in req['eligible_model_ids']:
+                continue
+            alt_body = {**routing_body, 'route_mode': 'manual', 'model_id': mid}
+            alt_route = model_router.evaluate(
+                alt_body, [src], settings, tasks,
+                daily_cost['remaining_cny'], daily_uncertain=daily_cost.get('unresolved', False),
+                parent_agent_source=False)
+            if not alt_route.get('ok'):
+                continue
+            alt_conn = alt_route.get('connectivity') or {}
+            if alt_conn.get('blocked'):
+                continue
+            eff = execution_endpoints.apply_preset(src, alt_route['engine'], endpoint_controls)
+            limit = eff.get('max_task_complexity', 'simple' if not model_router.is_paid(eff) else 'complex')
+            if model_router.LEVELS[req['complexity']] > model_router.LEVELS[limit]:
+                continue
+            matched = next((c for c in (alt_route.get('candidates') or []) if c.get('model_id') == mid), None)
+            if matched is not None:
+                pool.append((matched, src))
+
+    alternatives = []
+    for item, src in pool:
+        engine = item.get('engine')
+        try:
+            alt_access, alt_ws = _preview_candidate_gate(
+                engine, src, kind, routing_body, files, readonly_files,
+                project_resolved=project_resolved, link_parent=None, stage_limited=stage_limited,
+                require_brain_agent=require_brain_agent, readiness_fn=readiness_fn)
+        except ValueError:
+            continue
+        runtime = readiness_fn(engine) if engine in execution_engines.AGENTS else {}
+        conn = model_router.describe_connectivity(
+            src, task_observations=task_conn_obs,
+            runtime=runtime if src.get('provider') in execution_engines.NATIVE_AGENTS else None)
+        if conn.get('blocked'):
+            continue
+        conc = _preview_concurrency_for(
+            engine, src, kind, routing_body, settings, workspace_plan=alt_ws,
+            link_parent=None, readiness_fn=readiness_fn, reservations=reservations, res_error=res_error)
+        scope = conc['shared_resource']
+        same_resource = bool(primary_resource and scope.get('resource') == primary_resource)
+        if conc['currently_blocked']:
+            relation = '当前存在资源或容量占用，选择后将排队等待'
+        elif same_resource:
+            relation = '与当前目标共享同一账号/后端互斥锁（串行）'
+        elif conc['parallel_semantic']['independent_endpoints_parallel']:
+            relation = '独立执行端/后端（并发上限 > 1 时可并行）'
+        else:
+            relation = '独立执行端/后端（当前全局并发上限为 1，按串行排队）'
+        alt_row = {
+            'model_id': src['id'],
+            'model_name': src.get('name') or src['id'],
+            'model': src.get('model') or '',
+            'provider': src.get('provider') or '',
+            'engine': engine,
+            'agent_label': execution_engines.LABELS.get(engine, engine) if engine else '未解析',
+            'agent_source': item.get('agent_source'),
+            'agent_source_label': item.get('agent_source_label') or model_router.AGENT_SOURCE_LABELS.get(item.get('agent_source'), ''),
+            'estimated_cost_cny': item.get('estimated_cost_cny'),
+            'access_mode': alt_access['access_mode'],
+            'access_mode_label': alt_access['access_mode_label'],
+            'connectivity': conn,
+            'concurrency': conc,
+            'resource_scope': scope,
+            'shares_primary_resource': same_resource,
+            'warnings': list(item.get('warnings') or []),
+            'reason': relation + '；' + str(item.get('reason') or ''),
+        }
+        if src.get('provider') == 'codex' and src.get('account_verification'):
+            alt_row['account_verification'] = src['account_verification']
+        alternatives.append((alt_row, src))
+
+    alternatives.sort(key=lambda pair: (
+        pair[0]['estimated_cost_cny'] is None,
+        pair[0]['estimated_cost_cny'] or 0,
+        model_router.is_paid(pair[1]),
+        {'economy': 0, 'balanced': 1, 'quality': 2}.get(pair[1].get('cost_preference'), 1),
+        pair[0]['model_id'],
+    ))
+    rows = [pair[0] for pair in alternatives]
+    if rows:
+        note = ('以下为通过全部现有范围、权限、预算、能力、连接新鲜度与工作区校验的只读备选；'
+                '不会静默切换、自动重发或改写费用选项。')
+    else:
+        note = '当前没有其他通过全部范围、权限、预算、能力、连接新鲜度与工作区校验的可用备选。'
+    return rows, note
+
+
 def preview_route(body, *, trusted=None, require_brain_agent=False):
     """Shared read-only route preview for panel UI, CLI and brain hosts.
 
@@ -1493,7 +1690,9 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
         raise RoutePreviewError('路由预览参数需要是对象', {
             'ok': False, 'selected': False, 'read_only': True, 'model_called': False, 'task_dispatched': False,
             'mode': 'manual', 'reason': '路由预览参数需要是对象', 'no_candidate_reason': '路由预览参数需要是对象',
-            'resolved': None, 'binding': None, 'candidates': [], 'excluded': [], 'warnings': [], 'task_access': None,
+            'resolved': None, 'binding': None, 'candidates': [], 'excluded': [], 'alternatives': [],
+            'alternatives_note': '请求参数无效，未列出可用备选。',
+            'connectivity': None, 'concurrency': None, 'warnings': [], 'task_access': None,
             'model_scope': None, 'note': '路由预览未选中可用候选；仅本地判断，未调用模型、未派发任务。',
         })
     body = dict(body)
@@ -1502,6 +1701,14 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
     continue_id = str(body.get('continue_task') or '').strip()
     rework_id = str(body.get('rework_of') or '').strip()
     settings = workflow_settings.snapshot()
+    reservations, res_error = execution_resources.safe_snapshot()
+    readiness_cache = {}
+
+    def readiness_for(eng):
+        if eng not in readiness_cache:
+            readiness_cache[eng] = execution_engines.public_availability(eng)
+        return readiness_cache[eng]
+
     scope_info = None
     try:
         scope_info = model_scope.describe(model_scope.normalize(settings.get('model_scope', model_scope.DEFAULT_SCOPE)))
@@ -1521,7 +1728,8 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
                  if mode == 'manual' else '自动路由按现有规则在已启用且符合条件的候选中选择'),
     }
 
-    def fail(message, *, route_data=None, access_info=None, binding_info=None):
+    def fail(message, *, route_data=None, access_info=None, binding_info=None,
+             connectivity_info=None, concurrency_info=None, alternatives=None, alternatives_note=''):
         base = dict(route_data) if isinstance(route_data, dict) else {}
         candidates = base.get('candidates') or []
         excluded = list(base.get('excluded') or [])
@@ -1552,6 +1760,11 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
             'resolved': None,
             'binding': binding_info or binding,
             'candidates': candidates, 'excluded': excluded,
+            'alternatives': list(alternatives) if isinstance(alternatives, list) else [],
+            'alternatives_note': alternatives_note or '当前任务未通过硬校验或暂无通过全部校验的可用备选。',
+            'connectivity': connectivity_info if connectivity_info is not None else base.get('connectivity'),
+            'concurrency': concurrency_info if concurrency_info is not None else execution_resources.capacity_summary(
+                settings, reservations=reservations, registry_error=res_error),
             'warnings': base.get('warnings') if isinstance(base.get('warnings'), list) else [],
             'task_access': access_info,
             'model_scope': base.get('model_scope') or scope_info,
@@ -1753,6 +1966,7 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
     except ValueError as error:
         fail(str(error), binding_info=binding)
 
+    project_resolved = None
     if kind == 'edit':
         if (not isinstance(files, list) or len(files) > 30
                 or any(not isinstance(f, str) or not f.strip() for f in files)):
@@ -1771,16 +1985,44 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
         except ValueError as error:
             fail(str(error), access_info=prelim_access)
 
+    tasks = public_tasks()
+    task_conn_obs = failure_classification.connectivity_observations(tasks)
     daily_cost = budget_relay.daily_state(settings)
     route = model_router.evaluate(
-        routing_body, routing_data['models'], settings, public_tasks(),
+        routing_body, routing_data['models'], settings, tasks,
         daily_cost['remaining_cny'], daily_uncertain=daily_cost.get('unresolved', False),
         parent_agent_source=parent_bound)
 
+    model_index = {m.get('id'): m for m in routing_data['models']}
+
+    def enrich_candidates(items):
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            src = model_index.get(item.get('model_id'))
+            eng = item.get('engine')
+            rt = readiness_for(eng) if eng in execution_engines.AGENTS else {}
+            if src is not None:
+                if src.get('provider') == 'codex' and src.get('account_verification'):
+                    item['account_verification'] = src['account_verification']
+                item['connectivity'] = model_router.describe_connectivity(
+                    src, task_observations=task_conn_obs,
+                    runtime=rt if src.get('provider') in execution_engines.NATIVE_AGENTS else None)
+                item['resource_scope'] = execution_resources.backend_scope_info(
+                    eng, src, connection=rt.get('configuration_values') if isinstance(rt, dict) else None)
+
+    enrich_candidates(route.get('candidates'))
+
     if not route.get('ok'):
         candidate_engine = explicit_engine
+        target_model = None
         if candidate_engine is None and binding.get('manual') and len(route.get('candidates') or []) == 1:
             candidate_engine = route['candidates'][0].get('engine')
+            target_model = model_index.get(route['candidates'][0].get('model_id'))
+        elif binding.get('model_id'):
+            target_model = model_index.get(binding.get('model_id'))
         failure_access = prelim_access
         if candidate_engine:
             try:
@@ -1790,76 +2032,88 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
                     parent=link_parent, stage_limited=stage_limited)
             except ValueError:
                 failure_access = prelim_access
-        fail(route['error'], route_data=route, access_info=failure_access, binding_info=binding)
+        failed_conn = (route['candidates'][0].get('connectivity')
+                       if isinstance(route.get('candidates'), list) and len(route['candidates']) == 1
+                       else route.get('connectivity'))
+        failed_conc = None
+        primary_resource = None
+        if candidate_engine and target_model is not None:
+            ws_plan = (workspace_plan_for(candidate_engine, kind, str(project_resolved), files, link_parent,
+                                          routing_body.get('test_command'))
+                       if kind == 'edit' and project_resolved is not None and candidate_engine in execution_engines.AGENTS else None)
+            failed_conc = _preview_concurrency_for(
+                candidate_engine, target_model, kind, routing_body, settings,
+                workspace_plan=ws_plan, link_parent=link_parent, readiness_fn=readiness_for,
+                reservations=reservations, res_error=res_error)
+            primary_resource = failed_conc['shared_resource'].get('resource')
+        alts, alts_note = _preview_alternatives(
+            mode=mode, route=route, routing_body=routing_body, routing_data=routing_data,
+            settings=settings, tasks=tasks, task_conn_obs=task_conn_obs, daily_cost=daily_cost,
+            kind=kind, files=files, readonly_files=readonly_files, project_resolved=project_resolved,
+            link_parent=link_parent, stage_limited=stage_limited, require_brain_agent=require_brain_agent,
+            readiness_fn=readiness_for, reservations=reservations, res_error=res_error,
+            primary_model_id=binding.get('model_id'), primary_resource=primary_resource)
+        fail(route['error'], route_data=route, access_info=failure_access, binding_info=binding,
+             connectivity_info=failed_conn, concurrency_info=failed_conc,
+             alternatives=alts, alternatives_note=alts_note)
 
     engine = route['engine']
-    if require_brain_agent and engine not in execution_engines.AGENTS:
-        fail('主脑派发需要 Agent 执行器，当前模型解析到 %s；不会静默回退' % engine,
-             route_data=route, access_info=prelim_access, binding_info=binding)
-    try:
-        task_access = model_router.describe_task_access(
-            kind, engine, routing_body.get('write_scope'),
-            files=files, readonly_files=readonly_files,
-            parent=link_parent, stage_limited=stage_limited)
-    except ValueError as error:
-        fail(str(error), route_data=route, access_info=prelim_access, binding_info=binding)
+    selected_model = model_index.get(route['model_id'])
+    selected_runtime = readiness_for(engine) if engine in execution_engines.AGENTS else {}
+    selected_conn = model_router.describe_connectivity(
+        selected_model or {}, task_observations=task_conn_obs,
+        runtime=selected_runtime if (selected_model or {}).get('provider') in execution_engines.NATIVE_AGENTS else None)
+    prelim_ws = (workspace_plan_for(engine, kind, str(project_resolved), files, link_parent,
+                                    routing_body.get('test_command'))
+                 if kind == 'edit' and project_resolved is not None and engine in execution_engines.AGENTS else None)
+    selected_conc = _preview_concurrency_for(
+        engine, selected_model or {}, kind, routing_body, settings,
+        workspace_plan=prelim_ws, link_parent=link_parent, readiness_fn=readiness_for,
+        reservations=reservations, res_error=res_error)
 
-    if engine not in execution_engines.ENGINES or (engine == 'direct' and kind != 'chat') or (engine == 'aider' and kind != 'edit'):
-        fail('执行器与任务类型不匹配', route_data=route, access_info=task_access)
-    if engine in execution_engines.AGENTS:
-        readiness = execution_engines.public_availability(engine)
-        if not readiness.get('ready'):
-            fail(execution_engines.LABELS[engine] + ' 执行器未就绪；不会切换到其他执行器',
-                 route_data=route, access_info=task_access)
-    if engine == 'pi' and not routing_body.get('project'):
-        fail('Pi 任务请先选择项目目录；不能猜测当前项目',
-             route_data=route, access_info=task_access, binding_info=binding)
-    if engine == 'antigravity' and kind == 'edit':
+    try:
+        task_access, workspace_plan = _preview_candidate_gate(
+            engine, selected_model, kind, routing_body, files, readonly_files,
+            project_resolved=project_resolved, link_parent=link_parent, stage_limited=stage_limited,
+            require_brain_agent=require_brain_agent, readiness_fn=readiness_for)
+    except ValueError as error:
         try:
-            import antigravity_worker
-            antigravity_worker.validate_workspace(workspace_plan_for(
-                engine, kind, str(project_resolved), files, link_parent, routing_body.get('test_command')))
-        except ValueError as error:
-            fail(str(error), route_data=route, access_info=task_access)
-    if engine in execution_engines.AGENTS and kind == 'chat':
-        requested = readonly_files or files
-        project_path = Path(str(routing_body.get('project') or ''))
-        if routing_body.get('project'):
-            if not project_path.is_absolute() or not project_path.is_dir():
-                fail('项目文件夹需要是已存在的绝对路径', route_data=route, access_info=task_access)
-            try:
-                _clean_readonly_files(project_path.resolve(), requested)
-            except ValueError as error:
-                fail(str(error), route_data=route, access_info=task_access)
-        elif requested:
-            fail('只读上下文文件需要与项目文件夹一起提供', route_data=route, access_info=task_access)
-    if kind == 'edit' and not files and engine not in execution_engines.AGENTS:
-        fail('原生任务可填写 0 到 30 个预期交付文件；其他执行端仍需至少一个文件',
-             route_data=route, access_info=task_access, binding_info=binding)
-    if kind == 'edit' and not files and task_access['write_scope'] in ('declared_files', 'legacy'):
-        fail('明确限定文件或历史任务至少需要一个文件；不会猜测或放宽范围',
-             route_data=route, access_info=task_access, binding_info=binding)
-    selected_model = next((m for m in routing_data['models'] if m.get('id') == route['model_id']), None)
-    if selected_model is not None:
-        try:
-            thinking_config.validate(selected_model)
-        except ValueError as error:
-            fail(str(error), route_data=route, access_info=task_access, binding_info=binding)
-        if engine == 'aider' and selected_model.get('thinking_level', 'default') != 'default':
-            fail('可调思考等级目前适用于 DSH 与直接咨询，Aider 请使用默认等级',
-                 route_data=route, access_info=task_access, binding_info=binding)
+            err_access = model_router.describe_task_access(
+                kind, engine, routing_body.get('write_scope'),
+                files=files, readonly_files=readonly_files,
+                parent=link_parent, stage_limited=stage_limited)
+        except ValueError:
+            err_access = prelim_access
+        alts, alts_note = _preview_alternatives(
+            mode=mode, route=route, routing_body=routing_body, routing_data=routing_data,
+            settings=settings, tasks=tasks, task_conn_obs=task_conn_obs, daily_cost=daily_cost,
+            kind=kind, files=files, readonly_files=readonly_files, project_resolved=project_resolved,
+            link_parent=link_parent, stage_limited=stage_limited, require_brain_agent=require_brain_agent,
+            readiness_fn=readiness_for, reservations=reservations, res_error=res_error,
+            primary_model_id=route.get('model_id'),
+            primary_resource=selected_conc['shared_resource'].get('resource'))
+        fail(str(error), route_data=route, access_info=err_access, binding_info=binding,
+             connectivity_info=selected_conn, concurrency_info=selected_conc,
+             alternatives=alts, alternatives_note=alts_note)
+
+    selected_conc = _preview_concurrency_for(
+        engine, selected_model or {}, kind, routing_body, settings,
+        workspace_plan=workspace_plan, link_parent=link_parent, readiness_fn=readiness_for,
+        reservations=reservations, res_error=res_error)
+    alts, alts_note = _preview_alternatives(
+        mode=mode, route=route, routing_body=routing_body, routing_data=routing_data,
+        settings=settings, tasks=tasks, task_conn_obs=task_conn_obs, daily_cost=daily_cost,
+        kind=kind, files=files, readonly_files=readonly_files, project_resolved=project_resolved,
+        link_parent=link_parent, stage_limited=stage_limited, require_brain_agent=require_brain_agent,
+        readiness_fn=readiness_for, reservations=reservations, res_error=res_error,
+        primary_model_id=route.get('model_id'),
+        primary_resource=selected_conc['shared_resource'].get('resource'))
 
     if link_parent is not None and isinstance(route.get('candidates'), list):
         for item in route['candidates']:
             if isinstance(item, dict) and item.get('model_id') == route['model_id']:
                 item['access_mode'] = task_access['access_mode']
                 item['access_mode_label'] = task_access['access_mode_label']
-    model_index = {m.get('id'): m for m in routing_data['models']}
-    if isinstance(route.get('candidates'), list):
-        for item in route['candidates']:
-            source_model = model_index.get(item.get('model_id')) if isinstance(item, dict) else None
-            if source_model and source_model.get('provider') == 'codex' and source_model.get('account_verification'):
-                item['account_verification'] = source_model['account_verification']
     if selected_model is not None and selected_model.get('provider') == 'codex':
         verification = selected_model.get('account_verification') or {}
         if isinstance(route.get('resolved'), dict) and verification:
@@ -1868,6 +2122,13 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
             route['warnings'] = [*(route.get('warnings') or []),
                                  'Codex 模型 %s 的当前 ChatGPT 账户可用性尚未经真实任务验证'
                                  % (selected_model.get('model') or selected_model.get('id') or '')]
+    if isinstance(route.get('resolved'), dict):
+        route['resolved']['connectivity'] = selected_conn
+        route['resolved']['resource_scope'] = selected_conc['shared_resource']
+    route['connectivity'] = selected_conn
+    route['concurrency'] = selected_conc
+    route['alternatives'] = alts
+    route['alternatives_note'] = alts_note
     route['binding'] = binding
     route['task_access'] = task_access
     route['note'] = '仅本地路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。'

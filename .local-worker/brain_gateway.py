@@ -428,6 +428,10 @@ def _public_route(route):
         'routing_preset': route.get('routing_preset'),
         'reason': route.get('reason'),
         'no_candidate_reason': route.get('no_candidate_reason') or '',
+        'connectivity': route.get('connectivity'),
+        'concurrency': route.get('concurrency'),
+        'alternatives': route.get('alternatives') or [],
+        'alternatives_note': route.get('alternatives_note') or '',
         'warnings': route.get('warnings') or [],
         'candidates': route.get('candidates') or [],
         'excluded': route.get('excluded') or [],
@@ -446,8 +450,10 @@ def _candidates(context, payload):
     endpoint_controls = execution_endpoints.snapshot()
     _keys(payload, ())
     import execution_engines
+    import execution_resources
     import model_agent_defaults
     import model_registry as registry
+    import model_router
     import model_scope
     settings = _settings()
     try:
@@ -455,6 +461,7 @@ def _candidates(context, payload):
     except ValueError as error:
         raise BrokerError('执行模型范围设置无效，已拒绝候选查询：' + str(error)) from None
     data = registry.list_models()
+    reservations, res_error = execution_resources.safe_snapshot()
     ready = {}
 
     def agent_ready(engine):
@@ -552,6 +559,10 @@ def _candidates(context, payload):
             'max_task_complexity': model.get('max_task_complexity'),
             'cost_preference': model.get('cost_preference'),
             'routing_preset': model.get('routing_preset'),
+            'connectivity': model_router.describe_connectivity(
+                model, runtime=agent if model.get('provider') in execution_engines.NATIVE_AGENTS else None),
+            'resource_scope': execution_resources.backend_scope_info(
+                engine, model, connection=agent.get('configuration_values') if isinstance(agent, dict) else None),
             'identity_state': 'declared',
             **({'account_verification': model.get('account_verification')} if model.get('provider') == 'codex' else {}),
         })
@@ -581,6 +592,8 @@ def _candidates(context, payload):
         'rows':[{k:r[k] for k in ('id','enabled','ready','diagnostic')} for r in endpoints['rows']]}
     return {'models': rows, 'default_model': default_model,
             'execution_endpoints':endpoint_diagnostics,
+            'concurrency': execution_resources.capacity_summary(
+                settings, reservations=reservations, registry_error=res_error),
             'workflow': {key: settings.get(key) for key in
                          ('enabled', 'readable', 'model_scope', 'paid_allowed',
                           'enforce_paid_budget', 'enforce_model_call_limit', 'execution_agent','max_parallel_tasks')},

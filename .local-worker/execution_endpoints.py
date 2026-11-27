@@ -316,8 +316,10 @@ def update(endpoint, body, settings):
 
 def public_rows(models, settings, agents=None, *, controls=None):
     import endpoint_readiness
+    import execution_resources
     controls = snapshot() if controls is None else controls
     agents = execution_engines.public_agents() if agents is None else agents
+    reservations, registry_error = execution_resources.safe_snapshot()
     rows = []
     assigned = set()
     for key in IDS:
@@ -369,6 +371,7 @@ def public_rows(models, settings, agents=None, *, controls=None):
                      'billing_source': key+'-native-account' if key in execution_engines.NATIVE_AGENTS else 'model-provider',
                      'balance': None,
                      'message': info.get('message', '')})
-        rows[-1]['diagnostic']=endpoint_readiness.diagnose(rows[-1],settings)
+        rows[-1]['diagnostic']=endpoint_readiness.diagnose(
+            rows[-1],settings,reservations=reservations,registry_error=registry_error)
     return {'rows': rows, 'unassigned_models': [m for m in models if m['id'] not in assigned],
             'readable': controls['readable'], 'error': controls['error']}

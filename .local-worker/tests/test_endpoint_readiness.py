@@ -133,6 +133,94 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue(result['pi']['ready']);self.assertFalse(result['workbuddy']['ready'])
         self.assertNotIn('PRIVATE_NATIVE_ERROR',json.dumps(result))
 
+    def test_diagnostic_connectivity_reuses_freshness_rules_and_preserves_unknown(self):
+        from datetime import datetime,timedelta,timezone
+        now=datetime(2026,11,28,12,0,tzinfo=timezone.utc)
+        # Untested model stays honestly unknown without probing network or creating files.
+        unknown_row=self.row()
+        conn=unknown_row['diagnostic']['connectivity']
+        self.assertEqual(conn['state'],'unknown')
+        self.assertFalse(conn['observed'])
+        self.assertFalse(conn['remote_probed'])
+        self.assertEqual(list(self.root.iterdir()),[])
+
+        # Fresh generation check failure blocks automatic routing; aged (>900s) expires to stale.
+        fresh_model={**self.model,'last_check':{'ok':False,'kind':'generation',
+                                                'at':(now-timedelta(seconds=120)).isoformat()}}
+        stale_model={**self.model,'last_check':{'ok':False,'kind':'generation',
+                                                'at':(now-timedelta(seconds=3600)).isoformat()}}
+        fresh_diag=readiness.diagnose({**unknown_row,'models':[fresh_model],'auto_candidate_ids':['local']},
+                                      self.settings,moment=now)
+        self.assertEqual(fresh_diag['connectivity']['state'],'failed_fresh')
+        self.assertTrue(fresh_diag['connectivity']['blocked'])
+
+        stale_diag=readiness.diagnose({**unknown_row,'models':[stale_model],'auto_candidate_ids':['local']},
+                                      self.settings,moment=now)
+        self.assertEqual(stale_diag['connectivity']['state'],'failed_stale')
+        self.assertFalse(stale_diag['connectivity']['blocked'])
+        self.assertTrue(stale_diag['connectivity']['stale'])
+
+        # Native endpoint reports observed local channel state and keeps remote unprobed.
+        self.agents['zcode']={'ready':True,'connection_state':'connected','readiness':readiness.runtime('runtime_ready')}
+        zcode_model={'id':'zcode-1','name':'ZCode · M','provider':'zcode','model':'p/m','enabled':True,'default_agent':'zcode'}
+        z_row=self.row('zcode',[zcode_model])
+        self.assertEqual(z_row['diagnostic']['connectivity']['state'],'local_channel_observed')
+        self.assertFalse(z_row['diagnostic']['connectivity']['remote_probed'])
+
+    def test_diagnostic_concurrency_explains_shared_account_capacity_and_corrupt_registry(self):
+        import execution_resources as resources
+        # Default capacity=1 stays serial and never creates reservation files.
+        default_row=self.row()
+        self.assertEqual(default_row['diagnostic']['concurrency']['capacity'],1)
+        self.assertTrue(default_row['diagnostic']['concurrency']['is_default_serial'])
+        self.assertEqual(list(self.root.iterdir()),[])
+
+        # Capacity=2: active Codex reservation marks codex endpoint blocked (shared account across models)
+        # while independent Pi endpoint with a distinct backend remains parallel-eligible.
+        parallel_settings={**self.settings,'max_parallel_tasks':2}
+        project=self.root/'proj';project.mkdir()
+        sol={'id':'codex-Sol','name':'Codex · Sol','provider':'codex','model':'Sol','enabled':True,'default_agent':'codex'}
+        astra={'id':'codex-Astra','name':'Codex · Astra','provider':'codex','model':'Astra','enabled':True,'default_agent':'codex'}
+        pi_local={**self.model,'api_base':'http://127.0.0.1:1235/v1'}
+        sol_reqs=resources.requests_for({'id':'t-codex-busy','model_id':'codex-Sol','engine':'codex',
+                                         'kind':'chat','project':str(project)},sol,parallel_settings)
+        resources.acquire('t-codex-busy',str(project),sol_reqs,capacity=2)
+
+        rows=endpoints.public_rows([pi_local,sol,astra],parallel_settings,self.agents,controls=self.controls)['rows']
+        codex_diag=next(r for r in rows if r['id']=='codex')['diagnostic']['concurrency']
+        pi_diag=next(r for r in rows if r['id']=='pi')['diagnostic']['concurrency']
+        self.assertTrue(codex_diag['currently_blocked'])
+        self.assertEqual(codex_diag['blocking_count'],1)
+        self.assertNotIn('t-codex-busy',str(codex_diag))
+        self.assertEqual(codex_diag['shared_groups'][0]['model_ids'],['codex-Sol','codex-Astra'])
+        self.assertFalse(pi_diag['currently_blocked'])
+        self.assertEqual(pi_diag['remaining_slots'],1)
+        self.assertTrue(pi_diag['parallel_semantic']['independent_endpoints_parallel'])
+
+        # Brain candidates shares identical diagnostic + capacity summary without leaking private paths.
+        wb_model={'id':'wb-1','name':'WorkBuddy · M','provider':'workbuddy','model':'m','enabled':True,'default_agent':'workbuddy'}
+        registry.write_json(registry.REGISTRY,{'default_model':'local','models':[pi_local,sol,astra,wb_model]})
+        self.agents['workbuddy']={'ready':True,'configuration_values':{'home':'C:\\SECRET_HOME','profile':'C:\\SECRET_PROFILE'},
+                                  'readiness':readiness.runtime('runtime_ready')}
+        with patch.object(brain_gateway,'_settings',return_value=parallel_settings), \
+             patch.object(endpoints,'snapshot',return_value=self.controls), \
+             patch.object(engines,'availability',side_effect=lambda k:self.agents[k]):
+            cand=brain_gateway._candidates(None,{})
+        self.assertEqual(cand['concurrency']['active_reservations'],1)
+        self.assertEqual(cand['concurrency']['capacity'],2)
+        self.assertNotIn('SECRET_HOME',json.dumps(cand,ensure_ascii=False))
+        self.assertNotIn('SECRET_PROFILE',json.dumps(cand,ensure_ascii=False))
+        cand_codex=next(r for r in cand['execution_endpoints']['rows'] if r['id']=='codex')
+        self.assertEqual(cand_codex['diagnostic']['concurrency'],codex_diag)
+
+        # Corrupt task-reservations.json fails closed without overwriting the file.
+        res_file=self.root/'task-reservations.json'
+        res_file.write_text('not-valid-json',encoding='utf-8')
+        corrupt_row=self.row(settings=parallel_settings)
+        self.assertEqual(corrupt_row['diagnostic']['concurrency']['state'],'registry_unreadable')
+        self.assertFalse(corrupt_row['diagnostic']['concurrency']['registry_readable'])
+        self.assertEqual(res_file.read_text(encoding='utf-8'),'not-valid-json')
+
 
 class NativeReadinessTests(unittest.TestCase):
     def setUp(self):

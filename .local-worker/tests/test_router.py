@@ -386,6 +386,210 @@ class RoutePreviewTests(RouterBase):
             self.assertEqual(ep.snapshot()['endpoints']['antigravity']['current_model'], gem['id'])
         submit.assert_not_called()
 
+    def test_connectivity_verdict_and_describe_preserve_unknown_freshness_and_no_circuit_breaker(self):
+        from datetime import timedelta
+        import failure_classification as fc
+
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+        unknown = router.describe_connectivity(self.local, moment=now)
+        self.assertEqual(unknown['state'], 'unknown')
+        self.assertFalse(unknown['observed'])
+        self.assertFalse(unknown['blocked'])
+        self.assertFalse(unknown['remote_probed'])
+
+        fresh_fail_model = {**self.local, 'last_check': {
+            'ok': False, 'kind': 'generation', 'at': (now - timedelta(seconds=60)).isoformat()}}
+        fresh = router.connectivity_verdict(fresh_fail_model, moment=now)
+        self.assertEqual(fresh['state'], 'failed_fresh')
+        self.assertTrue(fresh['blocked'])
+        self.assertFalse(fresh['stale'])
+
+        stale_fail_model = {**self.local, 'last_check': {
+            'ok': False, 'kind': 'generation', 'at': (now - timedelta(seconds=3600)).isoformat()}}
+        stale = router.connectivity_verdict(stale_fail_model, moment=now)
+        self.assertEqual(stale['state'], 'failed_stale')
+        self.assertFalse(stale['blocked'])
+        self.assertTrue(stale['stale'])
+
+        reach_fail = router.connectivity_verdict({**self.local, 'last_check': {
+            'ok': False, 'kind': 'reachability', 'at': (now - timedelta(seconds=10)).isoformat()}}, moment=now)
+        self.assertEqual(reach_fail['state'], 'reachability_failed')
+        self.assertFalse(reach_fail['blocked'])
+        self.assertTrue(reach_fail['stale'])
+
+        ok_check = router.connectivity_verdict({**self.local, 'last_check': {
+            'ok': True, 'kind': 'generation', 'at': (now - timedelta(seconds=30)).isoformat()}}, moment=now)
+        self.assertEqual(ok_check['state'], 'observed_ok')
+        self.assertTrue(ok_check['observed'])
+        self.assertFalse(ok_check['blocked'])
+
+        # Recent task connectivity failure is advisory only (no global circuit breaker)
+        # and is superseded by a later completed task on the same model.
+        recent_history = [{'id': 't-net-1', 'model_id': 'local', 'status': 'failed',
+                           'error': '429 Too Many Requests',
+                           'ended_at': (now - timedelta(seconds=120)).isoformat()}]
+        obs = fc.connectivity_observations(recent_history)
+        self.assertEqual(obs['local']['reason'], 'server_rate_limited')
+        described = router.describe_connectivity(self.local, history=recent_history, moment=now)
+        self.assertEqual(described['state'], 'observed_task_fault_fresh')
+        self.assertFalse(described['blocked'])
+        self.assertTrue(described['recent_task_fault']['advisory_only'])
+        self.assertTrue(described['recent_task_fault']['fresh'])
+        route = self.choose(self.body, models=[self.local], history=recent_history, moment=now)
+        self.assertEqual(route['model_id'], 'local')
+        self.assertTrue(any('仅提示' in w for w in route['warnings']))
+
+        superseded_history = recent_history + [{'id': 't-ok-2', 'model_id': 'local', 'status': 'completed',
+                                                'ended_at': (now - timedelta(seconds=30)).isoformat()}]
+        self.assertEqual(fc.connectivity_observations(superseded_history), {})
+        self.assertEqual(router.describe_connectivity(self.local, history=superseded_history, moment=now)['state'],
+                         'unknown')
+
+    def test_preview_alternatives_exclude_over_limit_and_hard_refused_candidates(self):
+        import execution_endpoints as ep
+        import execution_engines as engines
+        import panel_server as panel
+
+        local_ok = {**self.local, 'id': 'local-ok', 'name': 'Local OK', 'api_base': 'http://127.0.0.1:1235/v1',
+                    'default_agent': 'pi'}
+        local_fresh_fail = {**self.local, 'id': 'local-fail', 'name': 'Local Fresh Fail',
+                            'api_base': 'http://127.0.0.1:1236/v1', 'default_agent': 'dsh',
+                            'last_check': {'ok': False, 'kind': 'generation', 'at': registry.now()}}
+        local_disabled_ep = {**self.local, 'id': 'local-dis', 'name': 'Local Disabled',
+                             'api_base': 'http://127.0.0.1:1237/v1', 'enabled': False}
+        paid_model = {**self.paid, 'id': 'paid-ds', 'default_agent': 'dsh'}
+        registry.write_json(registry.REGISTRY, {
+            'default_model': 'paid-ds',
+            'models': [local_ok, local_fresh_fail, local_disabled_ep, paid_model],
+        })
+        ep.update('codex', {'enabled': True}, {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False})
+        ep.update('codex', {'register_native_model': {'model': 'Sol'}},
+                  {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False})
+
+        # paid_allowed=False + enforce_paid_budget=True: manual preview of paid_ds fails,
+        # only local-ok survives as a valid read-only alternative (never paid, never fresh-failed,
+        # never disabled, never native with hard limits), and paid_allowed stays False.
+        strict = {**self.on, 'paid_allowed': False, 'enforce_paid_budget': True, 'enforce_model_call_limit': True}
+        with patch.object(panel.workflow_settings, 'snapshot', return_value=strict), \
+             patch.object(engines, 'availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(panel, 'public_tasks', return_value=[]), \
+             patch.object(panel, 'build_opener', side_effect=AssertionError('preview must not probe network')), \
+             patch.object(panel.EXECUTOR, 'submit') as submit:
+            with self.assertRaises(panel.RoutePreviewError) as caught:
+                panel.preview_route({
+                    'kind': 'chat', 'route_mode': 'manual', 'model_id': 'paid-ds',
+                    'project': str(self.project), 'prompt': 'inspect', 'files': [],
+                    'routing': {'category': 'analysis', 'complexity': 'simple', 'expected_calls': 1},
+                })
+            preview = caught.exception.preview
+            self.assertFalse(preview['selected'])
+            self.assertTrue(preview['binding']['preserved'])
+            self.assertEqual([item['model_id'] for item in preview['alternatives']], ['local-ok'])
+            self.assertEqual(preview['alternatives'][0]['connectivity']['state'], 'unknown')
+            self.assertFalse(strict['paid_allowed'])
+
+            # Global call limit exceeded -> zero alternatives may leak through.
+            with self.assertRaises(panel.RoutePreviewError) as over_calls:
+                panel.preview_route({
+                    'kind': 'chat', 'route_mode': 'manual', 'model_id': 'local-ok',
+                    'project': str(self.project), 'prompt': 'inspect', 'files': [],
+                    'routing': {'category': 'analysis', 'complexity': 'simple',
+                                'expected_calls': strict['max_model_calls'] + 5},
+                })
+            self.assertEqual(over_calls.exception.preview['alternatives'], [])
+
+            # local_only scope with only paid models -> zero alternatives.
+            local_only = {**self.on, 'model_scope': 'local_only', 'paid_allowed': True}
+            with patch.object(panel.workflow_settings, 'snapshot', return_value=local_only), \
+                 patch.object(registry, 'list_models', return_value={'default_model': 'paid-ds', 'models': [paid_model]}):
+                with self.assertRaises(panel.RoutePreviewError) as scoped_fail:
+                    panel.preview_route({
+                        'kind': 'chat', 'route_mode': 'manual', 'model_id': 'paid-ds',
+                        'project': str(self.project), 'prompt': 'inspect', 'files': [],
+                    })
+                self.assertEqual(scoped_fail.exception.preview['alternatives'], [])
+        submit.assert_not_called()
+
+    def test_preview_concurrency_explains_shared_account_capacity_and_independent_parallelism(self):
+        import brain_context
+        import brain_gateway
+        import execution_endpoints as ep
+        import execution_engines as engines
+        import execution_resources as resources
+        import panel_server as panel
+
+        local_pi = {**self.local, 'id': 'local-pi', 'name': 'Local Pi',
+                    'api_base': 'http://127.0.0.1:1239/v1', 'default_agent': 'pi'}
+        registry.write_json(registry.REGISTRY, {'default_model': 'local-pi', 'models': [local_pi]})
+        native_settings = {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False,
+                           'max_parallel_tasks': 1}
+        ep.update('codex', {'enabled': True}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, native_settings)
+
+        # Default capacity=1 stays serial and clearly explained without changing defaults.
+        with patch.object(panel.workflow_settings, 'snapshot', return_value=native_settings), \
+             patch.object(engines, 'availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(panel, 'public_tasks', return_value=[]):
+            default_preview = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'manual', 'model_id': 'codex-Sol',
+                'project': str(self.project), 'prompt': 'inspect', 'files': [],
+            })
+        self.assertEqual(default_preview['concurrency']['capacity'], 1)
+        self.assertTrue(default_preview['concurrency']['is_default_serial'])
+        self.assertTrue(any(r['code'] == 'capacity_default_serial' for r in default_preview['concurrency']['serial_reasons']))
+        self.assertEqual(settings.DEFAULTS['max_parallel_tasks'], 1)
+
+        # With capacity=2 and codex-Sol holding the shared Codex ChatGPT account lock:
+        # codex-Astra clearly reports shared_account_busy, while independent local-pi remains parallel-eligible.
+        parallel_settings = {**native_settings, 'max_parallel_tasks': 2}
+        sol_state = {'id': 't-codex-1', 'model_id': 'codex-Sol', 'engine': 'codex', 'kind': 'chat',
+                     'project': str(self.project), 'workspace': None}
+        sol_reqs = resources.requests_for(sol_state, registry.get_model('codex-Sol'), parallel_settings)
+        resources.acquire('t-codex-1', str(self.project), sol_reqs, capacity=2)
+
+        with patch.object(panel.workflow_settings, 'snapshot', return_value=parallel_settings), \
+             patch.object(brain_gateway, '_settings', return_value=parallel_settings), \
+             patch.object(engines, 'availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(panel, 'public_tasks', return_value=[]):
+            astra_preview = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'manual', 'model_id': 'codex-Astra',
+                'project': str(self.project), 'prompt': 'inspect', 'files': [],
+            })
+            self.assertTrue(astra_preview['concurrency']['currently_blocked'])
+            self.assertEqual(astra_preview['concurrency']['blocking_count'], 1)
+            self.assertNotIn('t-codex-1', str(astra_preview['concurrency']))
+            self.assertTrue(any(r['code'] == 'shared_account_busy' for r in astra_preview['concurrency']['blocking_reasons']))
+            alt_pi = next(item for item in astra_preview['alternatives'] if item['model_id'] == 'local-pi')
+            self.assertFalse(alt_pi['shares_primary_resource'])
+            self.assertFalse(alt_pi['concurrency']['currently_blocked'])
+            self.assertTrue(alt_pi['concurrency']['parallel_semantic']['independent_endpoints_parallel'])
+
+            pi_preview = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'manual', 'model_id': 'local-pi',
+                'project': str(self.project), 'prompt': 'inspect', 'files': [],
+            })
+            self.assertFalse(pi_preview['concurrency']['currently_blocked'])
+            self.assertEqual(pi_preview['concurrency']['remaining_slots'], 1)
+            self.assertTrue(pi_preview['concurrency']['parallel_semantic']['same_project_isolated_parallel'])
+
+            # Shared brain_route_preview forwards connectivity, concurrency and alternatives cleanly.
+            self.addCleanup(brain_gateway._CAPABILITIES.clear)
+            ctx = brain_context.build_context(project=str(self.project), host='codex', owner='main-a',
+                                              role='brain', operator_session='s-1', session_binding='user_bound')
+            cap = brain_gateway.register_connection(ctx.declaration())['capability']
+            broker_preview = brain_gateway.handle('route_preview', {
+                'model_id': 'codex-Astra', 'prompt': 'inspect', 'kind': 'chat',
+            }, cap)['preview']
+            self.assertEqual(broker_preview['concurrency']['blocking_count'], 1)
+            self.assertNotIn('t-codex-1', str(broker_preview['concurrency']))
+            self.assertEqual(broker_preview['connectivity']['remote_probed'], False)
+            self.assertIn('local-pi', [a['model_id'] for a in broker_preview['alternatives']])
+        self.assertFalse((self.project / '.model-desk').exists())
+
 
 class ExecutionScopeRoutingTests(RouterBase):
     """The global execution-model scope is an authoritative router gate."""

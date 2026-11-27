@@ -55,36 +55,194 @@ def connectivity_verdict(model, moment=None):
     generation failure stops excluding the model and becomes a warning that the
     dispatch path will recheck.
     """
-    check = model.get('last_check')
-    if not isinstance(check, dict):
-        return {'blocked': False, 'stale': False, 'kind': None, 'age_seconds': None,
-                'recoverable': False, 'reason': ''}
+    check = model.get('last_check') if isinstance(model, dict) else None
+    if not isinstance(check, dict) or check.get('ok') not in (True, False):
+        raw_kind = str(check.get('kind')) if isinstance(check, dict) and check.get('kind') else None
+        return {'blocked': False, 'stale': False, 'kind': raw_kind, 'age_seconds': None,
+                'recoverable': False, 'reason': '',
+                'state': 'unknown', 'label': '连接状态未知（未测试）', 'observed': False,
+                'checked_at': None, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS, 'source': 'none'}
     kind = str(check.get('kind') or 'generation')
-    if check.get('ok') is not False:
-        return {'blocked': False, 'stale': False, 'kind': kind, 'age_seconds': None,
-                'recoverable': False, 'reason': ''}
-    at = _moment(check.get('at'), moment)
-    reference = moment or datetime.now().astimezone()
+    checked_at = check.get('at').strip() if isinstance(check.get('at'), str) and check.get('at').strip() else None
+    at = _moment(checked_at, moment)
     age = None
     if at is not None:
+        reference = moment or datetime.now().astimezone()
         if reference.tzinfo is None:
             reference = reference.replace(tzinfo=at.tzinfo)
         age = (reference - at).total_seconds()
+    if check.get('ok') is True:
+        label = '上次只读可达性通过（未做生成）' if kind == 'reachability' else '上次连接测试通过'
+        return {'blocked': False, 'stale': False, 'kind': kind, 'age_seconds': age,
+                'recoverable': False, 'reason': '',
+                'state': 'observed_ok', 'label': label, 'observed': True,
+                'checked_at': checked_at, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+                'source': 'model.last_check'}
     if kind == 'reachability':
         return {'blocked': False, 'stale': True, 'kind': kind, 'age_seconds': age, 'recoverable': True,
-                'reason': '上次只读可达性检查未通过；派发前会重新做一次只读可达性检查，这不是模型能力结论'}
+                'reason': '上次只读可达性检查未通过；派发前会重新做一次只读可达性检查，这不是模型能力结论',
+                'state': 'reachability_failed', 'label': '上次只读可达性未通过（派发前重检）', 'observed': True,
+                'checked_at': checked_at, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+                'source': 'model.last_check'}
     if age is None:
         # A legacy failure with no timestamp cannot be proven old, so the
         # historical conservative block stays (every new check writes ``at``).
         return {'blocked': True, 'stale': False, 'kind': kind, 'age_seconds': None, 'recoverable': True,
                 'reason': '连接测试失败且没有时间戳；请在面板重新测试连接后重试'
-                          '（这是可恢复的检查，不是能力结论）'}
+                          '（这是可恢复的检查，不是能力结论）',
+                'state': 'failed_fresh', 'label': '连接测试失败（无时间戳 · 保守阻断）', 'observed': True,
+                'checked_at': None, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+                'source': 'model.last_check'}
     if age > CONNECTIVITY_BLOCK_SECONDS:
         return {'blocked': False, 'stale': True, 'kind': kind, 'age_seconds': age, 'recoverable': True,
                 'reason': '上次连接测试早已失败（约 %d 秒前）；不再据此排除模型，派发前会重新做只读可达性检查'
-                          % int(age)}
+                          % int(age),
+                'state': 'failed_stale', 'label': '上次连接测试失败已过期（不再阻断，派发前重检）', 'observed': True,
+                'checked_at': checked_at, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+                'source': 'model.last_check'}
     return {'blocked': True, 'stale': False, 'kind': kind, 'age_seconds': age, 'recoverable': True,
-            'reason': '刚刚的连接测试失败；可在面板重新测试连接后重试（这是可恢复的检查，不是能力结论）'}
+            'reason': '刚刚的连接测试失败；可在面板重新测试连接后重试（这是可恢复的检查，不是能力结论）',
+            'state': 'failed_fresh', 'label': '近期连接测试失败（新鲜期内阻断自动路由）', 'observed': True,
+            'checked_at': checked_at, 'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+            'source': 'model.last_check'}
+
+
+def _native_runtime_connectivity(provider, runtime):
+    """Map already-observed native adapter local channel state without probing remote models."""
+    if not isinstance(runtime, dict) or not runtime:
+        return None
+    proof = runtime.get('readiness') if isinstance(runtime.get('readiness'), dict) else {}
+    code = proof.get('code') if isinstance(proof.get('code'), str) else ''
+    if provider == 'zcode':
+        conn = runtime.get('connection_state')
+        if conn == 'connected':
+            return ('local_channel_observed', 'ZCode 本地桥接已连接（远端模型服务未实测）',
+                    '已观察到本机 ZCode 桥接连通；远端模型服务状态未知，不在预览/诊断时发送请求。')
+        if runtime.get('auto_connect_pending') or code == 'auto_connect_pending':
+            return ('auto_connect_pending', 'ZCode 桌面未打开（允许派发前自动连接，远端未知）',
+                    '当前桌面未打开但允许任务前自动连接；远端模型服务尚未实测。')
+        if conn == 'running_without_bridge' or code == 'bridge_missing':
+            return ('channel_unavailable', 'ZCode 运行中但未开启本地桥接',
+                    '已观察到 ZCode 桌面运行中但未开启桥接通道。')
+        if conn == 'closed' or code == 'desktop_closed':
+            return ('channel_unavailable', 'ZCode 桌面未连接',
+                    '已观察到 ZCode 桌面尚未连接，且未开启自动连接。')
+        return ('unknown', 'ZCode 本地通道与远端连接状态未知',
+                '无法确认本机桥接或远端服务状态，保持未知。')
+    if provider == 'workbuddy':
+        if runtime.get('ready') is True:
+            return ('local_channel_observed', 'WorkBuddy 本地原生宿主已发现（登录与远端未实测）',
+                    '已发现同配置目录原生通道；登录授权与远端服务状态在实际任务时核实。')
+        if code == 'native_channel_unavailable':
+            return ('channel_unavailable', 'WorkBuddy 本地原生通道未就绪',
+                    '尚未发现同配置目录的 WorkBuddy 原生通道。')
+        if code in ('configuration_missing', 'configuration_unreadable', 'installation_path_invalid',
+                    'installation_incomplete', 'version_unsupported', 'installation_unavailable'):
+            return ('channel_unavailable', proof.get('label') or 'WorkBuddy 本地环境未就绪',
+                    proof.get('detail') or '本地安装或连接配置未通过预检。')
+        return ('unknown', 'WorkBuddy 通道与远端连接状态未知',
+                '缺少可确认的原生通道状态，保持未知。')
+    if provider == 'codex':
+        if runtime.get('ready') is True:
+            return ('local_channel_observed', 'Codex 本地 CLI/登录/沙箱通过（远端服务未实测）',
+                    '本地预检通过不代表远端模型服务或当前账户对该模型的可用性已实测。')
+        if code in ('codex_login_required', 'codex_cli_missing', 'codex_sandbox_unavailable', 'version_unsupported'):
+            return ('channel_unavailable', proof.get('label') or 'Codex 本地通道未就绪',
+                    proof.get('detail') or '本地 CLI、登录或 MXC 沙箱未通过预检。')
+        return ('unknown', 'Codex 本地通道与远端连接状态未知',
+                '缺少可确认的本地通道证据，保持未知。')
+    if provider == 'antigravity':
+        if runtime.get('ready') is True:
+            return ('local_channel_observed', 'Antigravity 本地 CLI 与目录已就绪（远端服务未实测）',
+                    '已读取真实本地目录；远端模型服务连通性未在预览/诊断时探测。')
+        if code in ('agy_auth_required', 'agy_cli_missing', 'catalog_stale', 'version_unsupported',
+                    'node_missing', 'dependency_missing', 'native_tools_unavailable'):
+            return ('channel_unavailable', proof.get('label') or 'Antigravity 本地通道未就绪',
+                    proof.get('detail') or '本地 CLI、认证或模型目录未就绪。')
+        return ('unknown', 'Antigravity 本地通道与远端连接状态未知',
+                '缺少可确认的本地通道证据，保持未知。')
+    return None
+
+
+def describe_connectivity(model, *, history=(), report=None, task_observations=None, runtime=None, moment=None):
+    """Explainable read-only connectivity state from observed facts only.
+
+    Reuses ``connectivity_verdict`` freshness/expiry rules (900s). Never runs a
+    network probe, never guesses health, and never adds a global circuit breaker.
+    """
+    import execution_engines
+    model = model if isinstance(model, dict) else {}
+    verdict = connectivity_verdict(model, moment=moment)
+    provider = model.get('provider') or ''
+    native = provider in execution_engines.NATIVE_AGENTS
+
+    result = {
+        **verdict,
+        'remote_probed': False,
+        'recent_task_fault': None,
+        'read_only': True,
+        'note': '仅反映系统已观察到的连接测试、本地通道或历史任务记录；未知如实保留，不主动网络探测，不新增全局熔断。',
+    }
+    if native and verdict['state'] == 'unknown':
+        native_info = _native_runtime_connectivity(provider, runtime)
+        if native_info is not None:
+            n_state, n_label, n_reason = native_info
+            result.update(state=n_state, label=n_label, reason=n_reason,
+                          observed=n_state != 'unknown',
+                          source='adapter_runtime' if n_state != 'unknown' else 'none')
+        else:
+            result.update(label='原生通道与远端连接状态未知',
+                          reason='尚未观察到本地通道或远端连接状态，保持未知。')
+
+    obs_map = task_observations
+    if obs_map is None and history:
+        obs_map = failure.connectivity_observations(history, model_id=model.get('id'), report=report)
+    obs = obs_map.get(model.get('id')) if isinstance(obs_map, dict) and model.get('id') else None
+    if isinstance(obs, dict) and obs.get('state') == 'task_connectivity_failed':
+        obs_at = obs.get('at')
+        obs_moment = _moment(obs_at, moment)
+        obs_age = None
+        if obs_moment is not None:
+            reference = moment or datetime.now().astimezone()
+            if reference.tzinfo is None:
+                reference = reference.replace(tzinfo=obs_moment.tzinfo)
+            obs_age = (reference - obs_moment).total_seconds()
+        fresh = None if obs_age is None else (obs_age <= CONNECTIVITY_BLOCK_SECONDS)
+        stale = bool(obs_age is not None and obs_age > CONNECTIVITY_BLOCK_SECONDS)
+        result['recent_task_fault'] = {
+            'reason': obs.get('reason') or 'network_error',
+            'label': obs.get('label') or '连接故障',
+            'at': obs_at,
+            'age_seconds': obs_age,
+            'fresh': fresh,
+            'stale': stale,
+            'freshness_seconds': CONNECTIVITY_BLOCK_SECONDS,
+            'advisory_only': True,
+            'source': obs.get('source') or 'executor_field',
+        }
+        if result['state'] == 'unknown':
+            if fresh is True:
+                result.update(
+                    state='observed_task_fault_fresh',
+                    label=f"近期任务观察到{obs['label']}（仅提示，未熔断）",
+                    observed=True, source='task_history',
+                    reason=f"近期任务观察到连接类系统故障（约 {int(obs_age)} 秒前）；仅作提示，不构成全局熔断或模型能力结论。",
+                )
+            elif stale:
+                result.update(
+                    state='observed_task_fault_stale',
+                    label=f"历史任务曾发生{obs['label']}（已过新鲜期）",
+                    observed=True, stale=True, source='task_history',
+                    reason=f"历史任务曾记录连接类故障（约 {int(obs_age)} 秒前，已超 {CONNECTIVITY_BLOCK_SECONDS} 秒新鲜期）；不据此排除模型。",
+                )
+            else:
+                result.update(
+                    state='observed_task_fault_unknown_age',
+                    label=f"历史任务记录过{obs['label']}（时间未知，仅提示）",
+                    observed=True, source='task_history',
+                    reason=f"历史任务记录过连接类故障但缺少时间戳；仅作提示，不构成全局熔断。",
+                )
+    return result
 
 
 def rates_for(model, moment=None, ceiling=False):
@@ -693,17 +851,20 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
             'ok': False, 'selected': False, 'error': message, 'no_candidate_reason': message,
             'mode': mode, 'model_id': None, 'model_name': '', 'model': '', 'provider': '',
             'engine': None, 'agent_source': None, 'agent_label': '', 'reason': message,
-            'resolved': None, 'candidates': [], 'excluded': [], 'warnings': [],
+            'resolved': None, 'candidates': [], 'excluded': [], 'alternatives': [],
+            'connectivity': None, 'warnings': [],
             'model_scope': scope_info, 'read_only': True, 'model_called': False, 'task_dispatched': False,
         }
 
     classification = failure.classify_history(history)
+    task_conn_obs = failure.connectivity_observations(history, report=classification)
     candidates, excluded, excluded_details = [], [], []
     relevant_models = [model for model in models if mode != 'manual' or model['id'] == body.get('model_id')]
     for model in relevant_models:
         agent = None
         agent_source = None
         effective_model = model
+        connectivity = describe_connectivity(model, task_observations=task_conn_obs, moment=moment)
         try:
             if not model_scope.matches(scope, is_paid(model)):
                 # Explicitly refused, never replaced by a model of the other
@@ -731,9 +892,8 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
                                      + (('：' + detail) if detail else ''))
             elif mode == 'auto' and agent not in execution_engines.AGENTS:
                 raise ValueError('自动协作请使用 DSH 或 Pi 执行器')
-            connectivity = None
+            connectivity = describe_connectivity(effective_model, task_observations=task_conn_obs, moment=moment)
             if mode == 'auto':
-                connectivity = connectivity_verdict(effective_model)
                 if connectivity['blocked']:
                     raise ValueError(connectivity['reason'])
                 if req['eligible_model_ids'] is not None and effective_model['id'] not in req['eligible_model_ids']:
@@ -756,6 +916,10 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
             warnings = []
             if connectivity is not None and connectivity.get('recoverable') and connectivity.get('reason'):
                 warnings.append(connectivity['reason'])
+            elif (connectivity is not None and isinstance(connectivity.get('recent_task_fault'), dict)
+                  and connectivity['recent_task_fault'].get('fresh') is True):
+                fault = connectivity['recent_task_fault']
+                warnings.append(f"近期任务 {fault.get('task_id') or ''} 曾记录{fault.get('label') or '连接故障'}（仅提示，未全局熔断）")
             if est_input + est_output > model_input:
                 warnings.append('近似 token 估计 %d + %d 超过模型窗口 %d：仅作提示，请缩小范围或换更大窗口的模型'
                                 % (est_input, est_output, model_input))
@@ -834,7 +998,7 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
                                'reason': reason, 'retry_factor': retry_factor, 'matched_tags': matches,
                                'warnings': warnings, 'risk': risk, 'prediction': prediction,
                                'pricing': pricing_info(effective_model), 'engine': agent,
-                               'agent_source': agent_source})
+                               'agent_source': agent_source, 'connectivity': connectivity})
         except ValueError as error:
             if agent is None:
                 try:
@@ -863,6 +1027,7 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
                 'estimated_cost_cny': None,
                 'access_mode': access_mode,
                 'access_mode_label': access_mode_label,
+                'connectivity': connectivity,
             })
 
     if not candidates:
@@ -888,6 +1053,7 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
                 'estimated_cost_cny': None,
                 'access_mode': None,
                 'access_mode_label': '未解析',
+                'connectivity': describe_connectivity({}, moment=moment),
             })
             message = '需要主脑重新拆分任务或人工调整：' + missing_reason
         elif not models:
@@ -895,11 +1061,14 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
         else:
             detail = '；'.join(f"{row['model_name']}：{row['reason']}" for row in excluded) or '没有可用模型'
             message = '需要主脑重新拆分任务或人工调整：' + detail
+        failed_conn = (excluded_details[0]['connectivity']
+                       if len(excluded_details) == 1 else None)
         return {
             'ok': False, 'selected': False, 'error': message, 'no_candidate_reason': message,
             'mode': mode, 'model_id': None, 'model_name': '', 'model': '', 'provider': '',
             'engine': None, 'agent_source': None, 'agent_label': '', 'reason': message,
             'requirements': req, 'resolved': None, 'candidates': excluded_details, 'excluded': excluded,
+            'alternatives': [], 'connectivity': failed_conn,
             'warnings': [], 'model_scope': scope_info,
             'read_only': True, 'model_called': False, 'task_dispatched': False,
         }
@@ -940,7 +1109,9 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
             'estimated_cost_cny': row['estimated_cost_cny'],
             'access_mode': access_mode,
             'access_mode_label': access_mode_label,
+            'connectivity': row['connectivity'],
         })
+    alternatives = [dict(row) for row in candidate_rows if row['eligible'] and not row['selected']]
     candidate_rows.extend(excluded_details)
 
     agent_label = execution_engines.LABELS.get(selected['engine'], selected['engine'])
@@ -959,7 +1130,10 @@ def evaluate(body, models, settings, history=(), daily_remaining=None, moment=No
                 'agent_label': agent_label,
                 'agent_source': selected['agent_source'],
                 'agent_source_label': AGENT_SOURCE_LABELS.get(selected['agent_source'], selected['agent_source']),
+                'connectivity': selected['connectivity'],
             },
+            'connectivity': selected['connectivity'],
+            'alternatives': alternatives,
             'model_default_agent': model.get('default_agent', 'follow_global'),
             'global_agent': _global_agent(settings),
             'agent_preset': preset_runtime.selected_id(model),
