@@ -286,7 +286,7 @@
       <section class="guide-section" id="guide-sec-dsh" aria-labelledby="guide-h-dsh">
         <h3 id="guide-h-dsh">DSH 主脑</h3>
         <ul class="guide-list">
-          <li><strong>右侧栏入口前提</strong>：在 DSH 原生聊天里打开右侧“模型工作台”，需要先安装配套的 DSH 主脑插件且工作台服务已运行；插件不会自动在后台静默启动服务。</li>
+          <li><strong>右侧栏入口前提</strong>：在 DSH 原生聊天里打开右侧“模型工作台”，需要先安装配套的 DSH 主脑插件；点击入口时由插件按需启动或复用同安装目录的工作台，导入插件与发现工具本身不会启动服务。</li>
           <li><strong>DSH 余额与 API 余额分开看</strong>：从 DSH 入口打开（<code>?host=dsh</code>）时，顶部余额条展示的是 DSH 官方登录账户余额的最近公开快照（约每 2 分钟同步），不是工作台里配置的 DeepSeek API Key 余额，也不等于 Codex 额度。</li>
           <li><strong>项目绑定与权限隔离</strong>：在项目所属聊天中打开入口后先核对“当前项目”；未选项目时不会借用安装目录。同项目新聊天可只读历史，原会话的验收/整改权限不自动转移。</li>
           <li><strong>等待与唤醒边界</strong>：原聊天保持打开且空闲时，任务完成后自动回来验收；关闭宿主、重启、休眠或跨工作区不保证自动唤醒。</li>

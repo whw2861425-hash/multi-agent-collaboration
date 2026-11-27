@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -814,6 +814,30 @@ class ProbeLayoutTests(unittest.TestCase):
         self.assertIsNone(setup.layout_drift({'version': setup.SUPPORTED_DSH, 'cli': 'fake-native-cli.js'},
                                              {'version': setup.SUPPORTED_DSH, 'cli': app}))
         self.assertIsNone(setup.layout_drift(recorded, {'version': setup.SUPPORTED_DSH}))
+
+
+class InstalledCopyTests(unittest.TestCase):
+    def test_installed_copy_refuses_source_only_commands(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bundle = Path(temp).resolve()
+            (bundle / 'client.mjs').write_bytes(b'// installed copy without source marker\n')
+            error = StringIO()
+            with mock.patch.object(setup, 'BUNDLE', bundle), redirect_stderr(error):
+                code = setup.main(['prepare', '--output', str(bundle / 'out'),
+                                   '--workbench', str(bundle), '--python', sys.executable,
+                                   '--executable', sys.executable, '--home', str(bundle)])
+            self.assertEqual(code, 2)
+            self.assertIn('已安装副本', error.getvalue())
+
+    def test_source_checkout_detection_uses_client_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bundle = Path(temp).resolve()
+            (bundle / 'client.mjs').write_bytes(setup.CLIENT_ORIGIN_MARKER)
+            with mock.patch.object(setup, 'BUNDLE', bundle):
+                self.assertFalse(setup.installed_copy())
+            (bundle / 'client.mjs').write_bytes(b'// installed copy\n')
+            with mock.patch.object(setup, 'BUNDLE', bundle):
+                self.assertTrue(setup.installed_copy())
 
 
 ORIGINAL_CONTROLLER_CHECK = setup.controller_check

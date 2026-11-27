@@ -2356,7 +2356,7 @@ function openGuideDialog(opener=null,sectionId=null){
     $('guide-body').scrollTop=0;
   }
 }
-function runGuideAction(action,sectionId=null){
+function runGuideAction(action,sectionId=null,opener=null){
   const guide=$('guide-dialog');
   if(guide?.open)closeDialogSilently(guide);
   if(action==='select-project'){
@@ -2466,13 +2466,13 @@ function runGuideAction(action,sectionId=null){
     return;
   }
   if(action==='open-guide'){
-    openGuideDialog(null,sectionId);
+    openGuideDialog(opener,sectionId);
   }
 }
 function handleEmptyAction(button){
   const action=button?.dataset?.emptyAction;
   if(!action)return;
-  runGuideAction(action,button.dataset.guideSection||null);
+  runGuideAction(action,button.dataset.guideSection||null,button);
 }
 
 if($('guide-open'))$('guide-open').onclick=()=>openGuideDialog($('guide-open'));

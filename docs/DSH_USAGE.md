@@ -29,6 +29,8 @@ node (Join-Path $workbenchRoot 'integrations\dsh-brain\tools\cli.cjs') prepare -
 
 `$installRecord` 必须尚不存在，其父目录由用户预先建立。`prepare` 静态核对安装和源码，写本机配置/包/计划，不启动应用、工作台或模型。若已安装同名插件，先按下方升级流程处理，不删除插件目录绕过归属检查。
 
+已安装副本的 `check` 仍需原工作台 `.local-worker` 中的 brain 模块；`uninstall` 只依赖 `plan.json`、原收据和可用的 Python 解释器，工作台源码删除后仍可按收据卸载。
+
 显式启动匹配的工作台，再分别预检和安装：
 
 ```powershell

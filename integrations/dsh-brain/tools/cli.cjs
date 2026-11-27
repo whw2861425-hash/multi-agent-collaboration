@@ -7,8 +7,12 @@ const { spawnSync } = require('node:child_process');
 
 const PACKAGE_ROOT = path.resolve(__dirname, '..');
 const INSTALLER = path.join(PACKAGE_ROOT, 'dsh_brain_desktop.py');
+const CLIENT_BUNDLE = path.join(PACKAGE_ROOT, 'client.mjs');
 const PKG_PATH = path.join(PACKAGE_ROOT, 'package.json');
 const COMMANDS = new Set(['prepare', 'check', 'install', 'uninstall', 'reconcile-absent']);
+const SOURCE_ONLY = new Set(['prepare', 'install', 'reconcile-absent']);
+const SOURCE_MARKER = '"__MODEL_DESK_PANEL_ORIGIN__"';
+const WORKBENCH_COMMANDS = new Set(['prepare', 'install', 'check']);
 
 function readPackageMeta() {
   try {
@@ -37,8 +41,17 @@ function usageText() {
     '  --help, -h         显示本帮助并退出',
     '  --version, -V      显示插件包版本并退出',
     '',
-    '说明：prepare 只能从源码运行；已安装副本仅用于 check/uninstall。本入口不自动重试、不启动服务、不写环境变量、不调用 registry。',
+    '说明：prepare/install/reconcile-absent 只能从源码包运行；已安装副本只允许 check/uninstall。',
+    '本入口不自动重试、不启动服务、不调用 registry；install/uninstall 的环境变量由安装器按收据写入或清除。',
   ].join('\n');
+}
+
+function sourceCheckout() {
+  try {
+    return fs.readFileSync(CLIENT_BUNDLE).includes(Buffer.from(SOURCE_MARKER));
+  } catch {
+    fail('插件包缺少 client.mjs，无法确认源码/已安装身份；未自动重试。', 2);
+  }
 }
 
 function fail(message, code = 2) {
@@ -135,8 +148,27 @@ function readPlan(directory) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     fail('安装计划 plan.json 格式无效；不猜测路径，未自动重试。', 2);
   }
-  if (typeof plan.workbench !== 'string' || !isExplicitDir(plan.workbench)) {
-    fail('安装计划 plan.json 缺少有效的绝对 workbench 目录；不猜测路径，未自动重试。', 2);
+  if (plan.schema !== 1) {
+    fail('安装计划 plan.json 的 schema 不受支持；不猜测路径，未自动重试。', 2);
+  }
+  const artifacts = plan.artifacts;
+  if (!artifacts || typeof artifacts !== 'object' || Array.isArray(artifacts)
+      || Object.keys(artifacts).sort().join(',') !== 'config.json,plugin.tgz') {
+    fail('安装计划 plan.json 缺少匹配的产物清单；不猜测路径，未自动重试。', 2);
+  }
+  for (const key of ['dsh_home', 'dsh_exe', 'panel_url']) {
+    if (typeof plan[key] !== 'string' || !plan[key]) {
+      fail(`安装计划 plan.json 缺少有效的 ${key}；不猜测路径，未自动重试。`, 2);
+    }
+  }
+  if (!isAbsolutePath(plan.dsh_home) || !isAbsolutePath(plan.dsh_exe)) {
+    fail('安装计划 plan.json 的 DSH 路径不是绝对路径；不猜测路径，未自动重试。', 2);
+  }
+  if (!plan.host || typeof plan.host !== 'object' || Array.isArray(plan.host)) {
+    fail('安装计划 plan.json 缺少有效的宿主信息；不猜测路径，未自动重试。', 2);
+  }
+  if (typeof plan.workbench !== 'string' || typeof plan.python !== 'string') {
+    fail('安装计划 plan.json 缺少 workbench/python 记录；不猜测路径，未自动重试。', 2);
   }
   if (typeof plan.python !== 'string' || !isExplicitFile(plan.python)) {
     fail('安装计划 plan.json 缺少有效的绝对 python 文件；不猜测路径，未自动重试。', 2);
@@ -174,6 +206,9 @@ function main() {
   if (!COMMANDS.has(first)) {
     fail(`不支持的命令。可用命令：prepare | check | install | uninstall | reconcile-absent`, 2);
   }
+  if (SOURCE_ONLY.has(first) && !sourceCheckout()) {
+    fail('已安装副本只能执行 check 或 uninstall；prepare/install 只能从源码包运行。', 2);
+  }
 
   const subArgs = rawArgs.slice(1);
   if (hasHelpFlag(subArgs)) {
@@ -207,15 +242,21 @@ function main() {
     pythonPath = plan.python;
   }
 
-  const localWorker = path.join(workbench, '.local-worker');
-  if (!isExplicitDir(localWorker)) {
-    fail('目标工作台缺少 .local-worker 目录；不猜测路径，未自动重试。', 2);
+  let localWorker = '';
+  if (typeof workbench === 'string' && isAbsolutePath(workbench)) {
+    const candidate = path.join(workbench, '.local-worker');
+    if (isExplicitDir(candidate)) {
+      localWorker = candidate;
+    }
+  }
+  if (WORKBENCH_COMMANDS.has(first) && !localWorker) {
+    fail(`${first} 需要完整工作台的 .local-worker 目录；不猜测路径，未自动重试。`, 2);
   }
 
   const result = spawnSync(pythonPath, [INSTALLER, ...rawArgs], {
     shell: false,
     stdio: 'inherit',
-    env: buildChildEnv(localWorker),
+    env: localWorker ? buildChildEnv(localWorker) : { ...process.env },
     windowsHide: true,
   });
 

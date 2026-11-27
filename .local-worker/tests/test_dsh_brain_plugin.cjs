@@ -13,11 +13,14 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const PLUGIN_PATH = path.join(__dirname, '..', '..', 'integrations', 'dsh-brain', 'index.cjs');
+const PACKAGE_DIR = path.dirname(PLUGIN_PATH);
+const CLI_PATH = path.join(PACKAGE_DIR, 'tools', 'cli.cjs');
 const PLUGIN = require(PLUGIN_PATH);
 const HOST_ACCOUNT = require('../../integrations/dsh-brain/account.cjs');
 const realCreateAccountAdapter = HOST_ACCOUNT.createAccountAdapter;
@@ -1015,5 +1018,51 @@ test('bundle literal empty config resolves the one explicit environment pointer'
   } finally {
     if (previous === undefined) delete process.env.MODEL_DESK_DSH_BRAIN_CONFIG;
     else process.env.MODEL_DESK_DSH_BRAIN_CONFIG = previous;
+  }
+});
+
+test('source CLI exposes five commands without touching the host', () => {
+  const help = spawnSync(process.execPath, [CLI_PATH, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /prepare/);
+  assert.match(help.stdout, /check/);
+  assert.match(help.stdout, /install/);
+  assert.match(help.stdout, /uninstall/);
+  assert.match(help.stdout, /reconcile-absent/);
+  const version = spawnSync(process.execPath, [CLI_PATH, '--version'], { encoding: 'utf8' });
+  assert.equal(version.status, 0);
+  assert.match(version.stdout, /0\.2\.20/);
+});
+
+test('installed copy CLI refuses source-only commands before spawning Python', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'modeldesk-cli-'));
+  try {
+    fs.cpSync(PACKAGE_DIR, dir, { recursive: true });
+    const client = path.join(dir, 'client.mjs');
+    fs.writeFileSync(client, fs.readFileSync(client, 'utf8')
+      .replace('"__MODEL_DESK_PANEL_ORIGIN__"', 'http://127.0.0.1:8765'));
+    const install = spawnSync(process.execPath, [path.join(dir, 'tools', 'cli.cjs'),
+      'install', '--directory', dir], { encoding: 'utf8' });
+    assert.equal(install.status, 2);
+    assert.match(install.stderr, /已安装副本只能执行 check 或 uninstall/);
+    const prepare = spawnSync(process.execPath, [path.join(dir, 'tools', 'cli.cjs'),
+      'prepare'], { encoding: 'utf8' });
+    assert.equal(prepare.status, 2);
+    assert.match(prepare.stderr, /已安装副本只能执行 check 或 uninstall/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('plan validation rejects a schema-only plan with exit code 2', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'modeldesk-plan-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'plan.json'), '{"schema":1}');
+    const result = spawnSync(process.execPath, [CLI_PATH, 'check', '--directory', dir],
+      { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /plan\.json/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

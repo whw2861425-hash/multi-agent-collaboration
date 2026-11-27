@@ -21,10 +21,16 @@ import sys
 import tarfile
 import time
 
-import brain_context
-import brain_transport
 import dsh_brain_plugin
-from powershell_runtime import find_pwsh
+
+try:
+    # Kept as module attributes for compatibility with the workbench-side tests
+    # and for prepare/check/install. Uninstall never needs these imports.
+    import brain_context
+    import brain_transport
+except ImportError:
+    brain_context = None
+    brain_transport = None
 
 PACKAGE = 'model-desk-dsh-brain'
 ENV_NAME = 'MODEL_DESK_DSH_BRAIN_CONFIG'
@@ -51,7 +57,42 @@ SUPPORTED_DSH = '0.2.1-rc.2'
 VERIFIED_DSH = (SUPPORTED_DSH, '0.2.2-rc.5')
 BUNDLE = Path(__file__).resolve().parent
 if not (BUNDLE / 'index.cjs').is_file():
-    BUNDLE = BUNDLE.parent / 'integrations' / 'dsh-brain'
+    for candidate in (BUNDLE.parent / 'integrations' / 'dsh-brain',
+                      BUNDLE.parent.parent / 'integrations' / 'dsh-brain'):
+        if (candidate / 'index.cjs').is_file():
+            BUNDLE = candidate
+            break
+SOURCE_ONLY_COMMANDS = frozenset(('prepare', 'install', 'reconcile-absent'))
+
+
+def installed_copy():
+    """An installed package has the client origin marker replaced already."""
+    try:
+        return CLIENT_ORIGIN_MARKER not in (BUNDLE / 'client.mjs').read_bytes()
+    except OSError:
+        return True
+
+
+def _workbench_imports():
+    global brain_context, brain_transport
+    if brain_context is None or brain_transport is None:
+        try:
+            import brain_context as loaded_context
+            import brain_transport as loaded_transport
+        except ImportError:
+            raise SetupError('check/install 需要原始工作台 .local-worker 中的 brain 模块；'
+                             '已安装副本只保证 check/uninstall 命令可用') from None
+        brain_context, brain_transport = loaded_context, loaded_transport
+    return brain_context, brain_transport
+
+
+def _pwsh_finder():
+    try:
+        from powershell_runtime import find_pwsh
+    except ImportError:
+        raise SetupError('需要原始工作台的 powershell_runtime.py 才能核对 DSH 进程；'
+                         '请从完整源码工作台运行该操作') from None
+    return find_pwsh
 
 
 class SetupError(ValueError):
@@ -216,6 +257,7 @@ def layout_drift(recorded, probe):
 
 
 def controller_check(plan):
+    brain_context, brain_transport = _workbench_imports()
     context = brain_context.build_context(plan['workbench'], 'dsh-setup', 'desktop-installer',
                                           session_binding='unknown', launcher='dsh-desktop-check')
     transport = brain_transport.BrainTransport(plan['panel_url'], timeout=10)
@@ -261,12 +303,14 @@ def client_bundle(data, panel_url):
     return data.replace(CLIENT_ORIGIN_MARKER, replacement)
 
 
-def prepare(output, workbench, python, executable, home, panel_url=brain_transport.DEFAULT_BASE_URL):
+def prepare(output, workbench, python, executable, home, panel_url=None):
     folder = explicit_path(output, new=True)
     root = explicit_path(workbench, directory=True)
     interpreter = explicit_path(python)
     exe = explicit_path(executable)
     dsh_home = explicit_path(home, directory=True)
+    if panel_url is None:
+        panel_url = _workbench_imports()[1].DEFAULT_BASE_URL
     _, manifest = profile_manifest(dsh_home)
     if has_ours(manifest):
         raise SetupError('已有同名插件，不能收养或覆盖；请使用原安装收据')
@@ -428,7 +472,7 @@ def desktop_stopped(plan):
                "@(Get-CimInstance Win32_Process | Where-Object { "
                "$_.ExecutablePath -eq $env:MODEL_DESK_SETUP_EXE } | "
                "Select-Object -ExpandProperty ProcessId) | ConvertTo-Json -Compress")
-    result = subprocess.run([find_pwsh(), '-NoProfile', '-NonInteractive', '-Command', command],
+    result = subprocess.run([_pwsh_finder()(), '-NoProfile', '-NonInteractive', '-Command', command],
         env=dict(os.environ, MODEL_DESK_SETUP_EXE=plan['dsh_exe']), shell=False,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -683,7 +727,8 @@ def main(argv=None):
     prep = sub.add_parser('prepare')
     for field in ('output', 'workbench', 'python', 'executable', 'home'):
         prep.add_argument('--' + field, required=True)
-    prep.add_argument('--panel-url', default=brain_transport.DEFAULT_BASE_URL)
+    prep.add_argument('--panel-url', default=None,
+                      help='工作台地址；默认使用配套工作台的 loopback 地址')
     for mode in ('check', 'install', 'uninstall', 'reconcile-absent'):
         cmd = sub.add_parser(mode)
         cmd.add_argument('--directory', required=True)
@@ -699,6 +744,10 @@ def main(argv=None):
             recovery.add_argument('--resolve-offline-cache', action='store_true',
                                   help='对已核实仍完整的卸载失败安装，明确联网恢复一次')
     args = parser.parse_args(argv)
+    if args.mode in SOURCE_ONLY_COMMANDS and installed_copy():
+        print('已安装副本只能执行 check 或 uninstall；prepare/install 只能从源码包运行。',
+              file=sys.stderr)
+        return 2
     try:
         if args.mode == 'prepare':
             result = prepare(args.output, args.workbench, args.python, args.executable, args.home, args.panel_url)

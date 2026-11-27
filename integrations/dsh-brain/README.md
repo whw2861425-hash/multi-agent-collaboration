@@ -40,7 +40,7 @@ PowerShell 7 仍是本机依赖。解析器优先检查显式 `MODEL_DESK_PWSH`�
 
 由工作台的 `.local-worker/dsh_brain_desktop.py` 或插件包自带的 `tools/cli.cjs` 按显式工作台、Python、DSH 可执行文件与 `DSH_HOME` 准备安装资料，再分别执行 `check`、`install`。安装前等待执行任务结束、完全退出 DSH；安装器不会替用户关闭或重启应用。
 
-Node CLI（`tools/cli.cjs`，Node 20 CommonJS 单一入口）将参数原样转发给同包 `dsh_brain_desktop.py`，不自动重试、不启动服务、不写环境变量、不调用 registry：
+Node CLI（`tools/cli.cjs`，Node 20 CommonJS 单一入口）将参数原样转发给同包 `dsh_brain_desktop.py`，不自动重试、不启动服务、不调用 registry；`install`/`uninstall` 的环境变量由安装器按收据写入或清除：
 
 ```powershell
 # 查看帮助与版本
