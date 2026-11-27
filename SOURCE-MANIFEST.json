@@ -11,8 +11,8 @@
     },
     {
       "path": ".gitignore",
-      "sha256": "fee03087524af4a483f56463daa93faefd655c6ed880a93937b6007bdae6e435",
-      "bytes": 1452
+      "sha256": "6aa0a449404cd29b76ac6aba7a57c0d898cbcee516cf456f415bcfc4e2523aac",
+      "bytes": 1594
     },
     {
       "path": ".local-worker/acceptance_profiles.json",

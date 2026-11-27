@@ -60,3 +60,6 @@ Thumbs.db
 .local-worker/zcode-usage.json
 .local-worker/antigravity-catalog.json
 .local-worker/antigravity.json
+# Runtime task leases/reservations are machine-local; never publish them.
+.local-worker/task-leases.json
+.local-worker/task-reservations.json
