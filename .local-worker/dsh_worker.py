@@ -330,7 +330,7 @@ def record_review(run, completed, test, changed):
         registry.patch_task(run, review_error=str(exc)[:500])
 
 
-def build_agent_prompt(run, state, index=None, index_path=None, delegate=False):
+def build_agent_prompt(run, state, index=None, index_path=None, delegate=False, *, context_readable=False):
     """Assemble the agent prompt: controller task text, fixed constraints, index.
 
     The controller task text is preserved verbatim; ``verify_prompt`` fails
@@ -360,7 +360,11 @@ def build_agent_prompt(run, state, index=None, index_path=None, delegate=False):
             sections.append(context_manager.SELF_TEST_NOTE)
     else:
         sections.append(context_manager.READONLY_NOTE)
-    if isinstance(index, dict):
+        if state.get('readonly_files'):
+            sections.append('\n指定只读文件：' + json.dumps(state['readonly_files'], ensure_ascii=False))
+    # The index and offloaded tool outputs are controller records. Only the
+    # isolated-workspace guard grants reads from this task's context directory.
+    if context_readable and isinstance(index, dict):
         sections.extend(context_manager.context_map_sections(index, index_path, run))
     return context_manager.verify_prompt(context_manager.compose_prompt(base, sections), base), base
 
@@ -445,7 +449,7 @@ def _prepare_dsh(run, state, model, relay):
         registry.patch_task(run, context_index_error=str(exc)[:300])
     prompt, base_prompt = build_agent_prompt(run, {**state, 'files': execution_names,
         'readonly_files':task_workspace.execution_files(state,'readonly_files')}, index=index, index_path=index_path,
-                                             delegate=allowed_subagent)
+                                             delegate=allowed_subagent, context_readable=record != project)
     if record != project:
         prompt += '\n任务在独立工作区执行，所有相对文件路径以此为根：' + str(project) + '。不得修改原项目。'
     registry.patch_task(run, **context_manager.prompt_fields(base_prompt, prompt))

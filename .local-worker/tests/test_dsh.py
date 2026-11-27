@@ -110,7 +110,8 @@ class DshTests(unittest.TestCase):
         index = dsh_worker.context_manager.build_index(project, ['a.py'])
         dsh_worker.context_manager.write_index(index, index_path)
         state = {'kind': 'edit', 'files': ['a.py'], 'test_command': 'python -m unittest'}
-        prompt, base_text = dsh_worker.build_agent_prompt(run, state, index=index, index_path=index_path)
+        prompt, base_text = dsh_worker.build_agent_prompt(
+            run, state, index=index, index_path=index_path, context_readable=True)
         self.assertEqual(base_text, base)
         self.assertTrue(prompt.startswith(base))
         self.assertIn('用户约束：不要改动其它文件。', prompt)
@@ -129,9 +130,13 @@ class DshTests(unittest.TestCase):
         self.assertEqual(self_test_prompt.count(dsh_worker.context_manager.SELF_TEST_NOTE), 1)
         self.assertNotIn('验收测试由控制端运行', self_test_prompt)
         self.assertIn('自测通过仍需主脑独立验收', self_test_prompt)
-        chat_prompt, _ = dsh_worker.build_agent_prompt(run, {'kind': 'chat', 'files': []})
+        chat_prompt, _ = dsh_worker.build_agent_prompt(
+            run, {'kind': 'chat', 'readonly_files': ['a.py']}, index=index, index_path=index_path)
         self.assertTrue(chat_prompt.startswith(base))
         self.assertIn(dsh_worker.context_manager.READONLY_NOTE, chat_prompt)
+        self.assertIn('指定只读文件：["a.py"]', chat_prompt)
+        self.assertNotIn(str(index_path), chat_prompt)
+        self.assertNotIn('工具输出外置目录', chat_prompt)
         self.assertNotIn('允许修改的文件', chat_prompt)
         self.assertNotIn(dsh_worker.context_manager.SELF_TEST_NOTE, chat_prompt)
         with self.assertRaises(ValueError):
