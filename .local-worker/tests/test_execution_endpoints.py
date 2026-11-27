@@ -460,6 +460,130 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(saved['status'], 'failed')
         self.assertIn('不匹配', saved['error'])
 
+    def test_legacy_native_model_switch_never_widens_explicit_auto_models_pool(self):
+        import antigravity_worker
+
+        # Codex: switching current_model via legacy native_model keeps an explicit auto_models pool
+        # (both selective exclusion and explicit empty pool) completely intact.
+        ep.update('codex', {'enabled': True}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'gpt-5.4', 'auto_candidate': False}}, self.settings)
+        switched = ep.update('codex', {'native_model': 'gpt-5.4'}, self.settings)
+        self.assertEqual(switched['current_model'], 'codex-gpt-5.4')
+        self.assertEqual(switched['auto_models'], ['codex-Sol'])
+        models_by_id = {m['id']: m for m in registry.list_models()['models']}
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('codex', models_by_id['codex-gpt-5.4'], self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', models_by_id['codex-gpt-5.4'], self.settings, automatic=False), 'codex')
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True), 'codex')
+
+        ep.update('codex', {'auto_models': []}, self.settings)
+        switched_empty = ep.update('codex', {'native_model': 'Astra'}, self.settings)
+        self.assertEqual(switched_empty['current_model'], 'codex-Astra')
+        self.assertEqual(switched_empty['auto_models'], [])
+        astra = registry.get_model('codex-Astra')
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('codex', astra, self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', astra, self.settings, automatic=False), 'codex')
+
+        # Antigravity: same shared control logic for both selective exclusion and empty pool.
+        registry.write_json(self.root / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512,
+            'status': 'ready',
+            'models': [
+                {'modelId': 'gemini-4-pro', 'name': 'Gemini 4 Pro'},
+                {'modelId': 'claude-opus-5.5', 'name': 'Claude Opus 5.5'},
+                {'modelId': 'claude-sonnet-5.5', 'name': 'Claude Sonnet 5.5'},
+            ],
+        })
+        ep.update('antigravity', {'enabled': True}, self.settings)
+        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro', 'auto_candidate': True}}, self.settings)['model']
+        sonnet = ep.update('antigravity', {'register_native_model': {'model': 'claude-sonnet-5.5', 'auto_candidate': False}}, self.settings)['model']
+        ag_switched = ep.update('antigravity', {'native_model': 'claude-sonnet-5.5'}, self.settings)
+        self.assertEqual(ag_switched['current_model'], sonnet['id'])
+        self.assertEqual(ag_switched['auto_models'], [gem['id']])
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('antigravity', registry.get_model(sonnet['id']), self.settings, automatic=True)
+        self.assertEqual(ep.gate('antigravity', registry.get_model(sonnet['id']), self.settings, automatic=False), 'antigravity')
+
+        ep.update('antigravity', {'auto_models': []}, self.settings)
+        ag_empty = ep.update('antigravity', {'native_model': 'claude-opus-5.5'}, self.settings)
+        opus_id = ag_empty['current_model']
+        self.assertEqual(ag_empty['auto_models'], [])
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('antigravity', registry.get_model(opus_id), self.settings, automatic=True)
+        self.assertEqual(ep.gate('antigravity', registry.get_model(opus_id), self.settings, automatic=False), 'antigravity')
+
+        # Legacy config without auto_models preserves single-current-model behavior via native_model.
+        ep.update('codex', {'auto_models': None}, self.settings)
+        legacy = ep.update('codex', {'native_model': 'Sol'}, self.settings)
+        self.assertEqual(legacy['current_model'], 'codex-Sol')
+        self.assertIsNone(ep.snapshot()['endpoints']['codex'].get('auto_models'))
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True), 'codex')
+
+    def test_register_native_model_enforces_32_auto_candidate_limit_without_corrupting_config(self):
+        import antigravity_worker
+
+        # Codex: fill up to 32 auto candidates, reject 33rd auto candidate without mutating config or registry.
+        ep.update('codex', {'enabled': True}, self.settings)
+        for index in range(1, ep.MAX_AUTO_MODELS + 1):
+            ep.update('codex', {'register_native_model': {'model': f'm{index:02d}', 'auto_candidate': True}}, self.settings)
+        snap = ep.snapshot()
+        self.assertTrue(snap['readable'])
+        self.assertEqual(len(snap['endpoints']['codex']['auto_models']), ep.MAX_AUTO_MODELS)
+
+        with self.assertRaisesRegex(ValueError, '32'):
+            ep.update('codex', {'register_native_model': {'model': 'm33', 'auto_candidate': True}}, self.settings)
+        after_reject = ep.snapshot()
+        self.assertTrue(after_reject['readable'])
+        self.assertEqual(len(after_reject['endpoints']['codex']['auto_models']), ep.MAX_AUTO_MODELS)
+        self.assertNotIn('codex-m33', after_reject['endpoints']['codex']['auto_models'])
+        self.assertFalse(any(m['id'] == 'codex-m33' for m in registry.list_models()['models']))
+
+        # Re-registering an existing member of the 32-item pool succeeds without exceeding the cap.
+        existing = ep.update('codex', {'register_native_model': {'model': 'm01', 'name': 'Codex · M01', 'auto_candidate': True}}, self.settings)
+        self.assertEqual(len(existing['auto_models']), ep.MAX_AUTO_MODELS)
+        self.assertTrue(ep.snapshot()['readable'])
+
+        # Registering the 33rd model as manual-only (auto_candidate=False) succeeds and keeps config readable.
+        manual_only = ep.update('codex', {'register_native_model': {'model': 'm33', 'auto_candidate': False}}, self.settings)
+        self.assertTrue(ep.snapshot()['readable'])
+        self.assertEqual(len(manual_only['auto_models']), ep.MAX_AUTO_MODELS)
+        self.assertNotIn('codex-m33', manual_only['auto_models'])
+        m33 = registry.get_model('codex-m33')
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('codex', m33, self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', m33, self.settings, automatic=False), 'codex')
+
+        # Antigravity: same 32-item cap enforced cleanly without writing an unreadable config.
+        catalog_models = [{'modelId': f'ag-{index:02d}', 'name': f'AG {index:02d}'}
+                          for index in range(1, ep.MAX_AUTO_MODELS + 2)]
+        registry.write_json(self.root / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512,
+            'status': 'ready',
+            'models': catalog_models,
+        })
+        ep.update('antigravity', {'enabled': True}, self.settings)
+        for index in range(1, ep.MAX_AUTO_MODELS + 1):
+            ep.update('antigravity', {'register_native_model': {'model': f'ag-{index:02d}', 'auto_candidate': True}}, self.settings)
+        self.assertTrue(ep.snapshot()['readable'])
+        self.assertEqual(len(ep.snapshot()['endpoints']['antigravity']['auto_models']), ep.MAX_AUTO_MODELS)
+
+        ag33_id = antigravity_worker.model_row_id('ag-33')
+        with self.assertRaisesRegex(ValueError, '32'):
+            ep.update('antigravity', {'register_native_model': {'model': 'ag-33', 'auto_candidate': True}}, self.settings)
+        ag_after = ep.snapshot()
+        self.assertTrue(ag_after['readable'])
+        self.assertEqual(len(ag_after['endpoints']['antigravity']['auto_models']), ep.MAX_AUTO_MODELS)
+        self.assertNotIn(ag33_id, ag_after['endpoints']['antigravity']['auto_models'])
+        self.assertFalse(any(m['id'] == ag33_id for m in registry.list_models()['models']))
+
+        ag_manual = ep.update('antigravity', {'register_native_model': {'model': 'ag-33', 'auto_candidate': False}}, self.settings)
+        self.assertTrue(ep.snapshot()['readable'])
+        self.assertEqual(len(ag_manual['auto_models']), ep.MAX_AUTO_MODELS)
+        self.assertNotIn(ag33_id, ag_manual['auto_models'])
+        self.assertEqual(ep.gate('antigravity', registry.get_model(ag33_id), self.settings, automatic=False), 'antigravity')
+
 
 if __name__ == '__main__':
     unittest.main()

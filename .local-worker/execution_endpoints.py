@@ -14,12 +14,13 @@ MULTI_MODEL_NATIVE = ('codex', 'antigravity')
 LABELS = {**execution_engines.LABELS, 'workbuddy': 'WorkBuddy'}
 CONFIG_NAME = 'execution-endpoints.json'
 PRESET_FIELDS = ('preferred_tasks', 'capability_notes', 'cost_preference', 'max_task_complexity')
+MAX_AUTO_MODELS = 32
 
 
 def _validate_auto_models(value):
     if value is None:
         return None
-    if (not isinstance(value, list) or len(value) > 32 or
+    if (not isinstance(value, list) or len(value) > MAX_AUTO_MODELS or
             any(not isinstance(item, str) or not item.strip() for item in value)):
         raise ValueError('执行端自动候选模型配置无效')
     return list(dict.fromkeys(item.strip() for item in value))
@@ -142,6 +143,19 @@ def on_native_model_deleted(endpoint, model_id):
             registry.write_json(path, {'schema': 1, 'endpoints': old['endpoints']})
 
 
+def _prospective_multi_native_id(endpoint, model_name):
+    if endpoint == 'codex':
+        import codex_worker
+        return codex_worker.model_row_id(model_name)
+    if endpoint == 'antigravity':
+        import antigravity_worker
+        entry = antigravity_worker.catalog_model(model_name)
+        if entry is None:
+            raise ValueError('请先读取 Antigravity 模型目录并选择已列出的模型')
+        return antigravity_worker.model_row_id(entry['modelId'])
+    raise ValueError('执行端不支持多原生模型登记')
+
+
 def _register_multi_native(endpoint, payload, settings):
     if not isinstance(payload, dict) or not payload or set(payload) - {'model', 'name', 'set_current', 'auto_candidate'}:
         raise ValueError(LABELS[endpoint] + ' 原生模型登记参数无效')
@@ -151,16 +165,17 @@ def _register_multi_native(endpoint, payload, settings):
     auto_candidate = payload.get('auto_candidate', True)
     if type(auto_candidate) is not bool:
         raise ValueError('auto_candidate 需要布尔值')
+    target_id = _prospective_multi_native_id(endpoint, payload.get('model'))
     upsert_body = {'provider': endpoint, 'model': payload.get('model')}
     if payload.get('name'):
         upsert_body['name'] = payload['name']
-    model = registry.upsert_model(upsert_body)
-    models = registry.list_models()['models']
-    enabled_ids = {m['id'] for m in models if m.get('enabled', True) and associated(m, settings) == endpoint}
     with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
         old = snapshot()
         if not old['readable']:
             raise ValueError(old['error'])
+        with registry.registry_lock():
+            models = registry.read_registry()['models']
+        enabled_ids = {m['id'] for m in models if m.get('enabled', True) and associated(m, settings) == endpoint}
         pref = old['endpoints'][endpoint]
         previous_current = pref.get('current_model')
         if pref.get('auto_models') is not None:
@@ -169,28 +184,32 @@ def _register_multi_native(endpoint, payload, settings):
             pool = [previous_current]
         else:
             pool = []
+        if auto_candidate:
+            if target_id not in pool:
+                if len(pool) >= MAX_AUTO_MODELS:
+                    raise ValueError(
+                        f'{LABELS[endpoint]} 自动候选模型最多 {MAX_AUTO_MODELS} 项，请先移出部分自动候选或取消勾选自动候选')
+                pool.append(target_id)
+        else:
+            pool = [item for item in pool if item != target_id]
+        next_auto = _validate_auto_models(pool)
+        model = registry.upsert_model(upsert_body)
         if set_current is True or (set_current is None and (not previous_current or previous_current not in enabled_ids)):
             pref['current_model'] = model['id']
-        if auto_candidate:
-            if model['id'] not in pool:
-                pool.append(model['id'])
-        else:
-            pool = [item for item in pool if item != model['id']]
-        pref['auto_models'] = list(dict.fromkeys(pool))
+        pref['auto_models'] = next_auto
         registry.write_json(Path(registry.HERE) / CONFIG_NAME, {'schema': 1, 'endpoints': old['endpoints']})
     return {'ok': True, 'endpoint': endpoint, 'model': model, **pref}
 
 
 def _select_multi_native_current(endpoint, native_model, settings):
-    model = registry.upsert_model({'provider': endpoint, 'model': native_model})
+    _prospective_multi_native_id(endpoint, native_model)
     with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
         old = snapshot()
         if not old['readable']:
             raise ValueError(old['error'])
+        model = registry.upsert_model({'provider': endpoint, 'model': native_model})
         pref = old['endpoints'][endpoint]
         pref['current_model'] = model['id']
-        if isinstance(pref.get('auto_models'), list) and model['id'] not in pref['auto_models']:
-            pref['auto_models'] = [*pref['auto_models'], model['id']]
         registry.write_json(Path(registry.HERE) / CONFIG_NAME, {'schema': 1, 'endpoints': old['endpoints']})
     return {'ok': True, 'endpoint': endpoint, **pref}
 

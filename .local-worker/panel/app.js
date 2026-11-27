@@ -290,7 +290,7 @@ async function saveEndpoint(id,patch){
     await api('/api/workflow',{endpoint_settings:{id,values:patch}});
     if(patch.native_setup){if(id==='zcode')zcodeSetupDraft=null;else nativeSetupDraft=null;}
     if(patch.native_selection){zcodeModelDraft=null;zcodeReasoningDraft=null;}
-    if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity')antigravityModelDraft=null;else nativeModelDraft=null;}
+    if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity')antigravityModelDraft=null;else if(id==='codex'){codexModelDraft='';codexNameDraft='';}else nativeModelDraft=null;}
     if(patch.register_native_model){if(id==='codex'){codexModelDraft='';codexNameDraft='';}else if(id==='antigravity')antigravityModelDraft=null;}
     toast(patch.refresh_native_usage?'原生额度已刷新；未调用模型生成':patch.connect_native?'原生通道已连接；未调用模型生成':patch.refresh_native_models?'原生模型列表已更新；未调用模型生成':patch.register_native_model?'原生模型已登记；已有任务保持原模型快照':patch.auto_models!==undefined?'自动候选模型已更新；手动派发与已有任务不受影响':'执行端设置已保存，现有运行任务继续；排队任务启动前检查开关');
   }
@@ -324,13 +324,18 @@ function setupEndpointCards(){
     if(!event.target.matches('[data-codex-selection]'))return;
     event.preventDefault();
     const form=event.target;
-    const payload={model:form.elements.native_model.value.trim(),auto_candidate:form.elements.auto_candidate?form.elements.auto_candidate.checked:true};
+    const model=form.elements.native_model.value.trim();
+    if(!form.elements?.auto_candidate){
+      saveEndpoint('codex',{native_model:model});
+      return;
+    }
+    const payload={model,auto_candidate:Boolean(form.elements.auto_candidate.checked)};
     const name=form.elements.model_name?.value.trim();
     if(name)payload.name=name;
-    if(form.elements.set_current)payload.set_current=form.elements.set_current.checked;
+    if(form.elements.set_current)payload.set_current=Boolean(form.elements.set_current.checked);
     saveEndpoint('codex',{register_native_model:payload});
   });
-    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();const endpointId=form.dataset.nativeSelection||'workbuddy';if(endpointId==='antigravity'){const payload={model:form.elements.native_model.value,auto_candidate:form.elements.auto_candidate?form.elements.auto_candidate.checked:true};if(form.elements.set_current)payload.set_current=form.elements.set_current.checked;saveEndpoint('antigravity',{register_native_model:payload});return;}saveEndpoint(endpointId,{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
+    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();const endpointId=form.dataset.nativeSelection||'workbuddy';if(endpointId==='antigravity'&&form.elements?.auto_candidate){const payload={model:form.elements.native_model.value,auto_candidate:Boolean(form.elements.auto_candidate.checked)};if(form.elements.set_current)payload.set_current=Boolean(form.elements.set_current.checked);saveEndpoint('antigravity',{register_native_model:payload});return;}saveEndpoint(endpointId,{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
   target.addEventListener('click',event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-codex-usage'))refreshCodexUsage();
