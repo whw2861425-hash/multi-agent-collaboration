@@ -25,11 +25,99 @@ export function createAcpRuntime(options) {
   for (const name of ['mcp', 'read_url', 'execute_url', 'unsandboxed']) {
     assert(settings.permissions.deny.includes(name + '(*)'));
   }
+  const fixtureModels = Array.isArray(job.fixture_models) && job.fixture_models.length
+    ? job.fixture_models
+    : [{ modelId: 'fixture-model', name: 'Fixture model', defaultThought: 'high', levels: ['low', 'medium', 'high', 'xhigh'] }];
+  let currentModelId = fixtureModels[0].modelId;
+  let currentThoughtLevel = fixtureModels[0].defaultThought ?? null;
+  const findModel = id => fixtureModels.find(item => item.modelId === id) ?? null;
+  const buildConfigOptions = (modelId, thoughtValue) => {
+    const row = findModel(modelId);
+    const options = [{
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      type: 'select',
+      currentValue: modelId,
+      options: fixtureModels.map(item => ({ value: item.modelId, name: item.name })),
+    }];
+    if (row && Array.isArray(row.levels) && job.scenario !== 'no_thought_option') {
+      options.push({
+        id: 'thought_level',
+        category: 'thought_level',
+        name: 'Thought Level',
+        type: 'select',
+        currentValue: thoughtValue,
+        options: row.levels.map(level => ({ value: level, name: level.toUpperCase() })),
+      });
+    }
+    return options;
+  };
   return {
     ensureSession: async () => ({ backendSessionId: session }),
     getStatus: async () => ({
-      models: { currentModelId: 'fixture-model', availableModelIds: ['fixture-model'],
-        availableModels: [{ modelId: 'fixture-model', name: 'Fixture model' }] },
+      models: {
+        currentModelId,
+        availableModelIds: fixtureModels.map(item => item.modelId),
+        availableModels: fixtureModels.map(({ modelId, name }) => ({ modelId, name })),
+      },
+      ...(job.scenario === 'status_config_options'
+        ? { configOptions: buildConfigOptions(currentModelId, currentThoughtLevel) }
+        : {}),
+    }),
+    setModel: async ({ model }) => {
+      const target = findModel(model);
+      if (!target) throw new Error('unknown model');
+      currentModelId = target.modelId;
+      currentThoughtLevel = target.defaultThought ?? null;
+    },
+    ...(job.scenario === 'no_set_config_option' ? {} : {
+      setConfigOption: async ({ handle, key, value }) => {
+        assert.equal(handle.backendSessionId, session);
+        if (key === 'model') {
+          const target = findModel(value);
+          if (!target) throw new Error('unknown model');
+          if (job.scenario === 'model_set_fail_one' && value === job.fail_model) {
+            throw new Error('model probe failed');
+          }
+          if (job.scenario === 'no_config_options') return {};
+          if (job.scenario === 'model_set_mismatch') {
+            return { configOptions: buildConfigOptions(currentModelId, currentThoughtLevel) };
+          }
+          currentModelId = target.modelId;
+          currentThoughtLevel = target.defaultThought ?? null;
+          if (target.noConfigOptions) return {};
+          if (target.noThoughtOption) {
+            return {
+              configOptions: [{
+                id: 'model',
+                category: 'model',
+                name: 'Model',
+                type: 'select',
+                currentValue: currentModelId,
+                options: fixtureModels.map(item => ({ value: item.modelId, name: item.name })),
+              }],
+            };
+          }
+          return { configOptions: buildConfigOptions(currentModelId, currentThoughtLevel) };
+        }
+        if (key === 'thought_level') {
+          if (job.scenario === 'thought_set_unverified') return {};
+          if (job.scenario === 'thought_set_model_drift') {
+            return { configOptions: buildConfigOptions('drifted-model', value) };
+          }
+          if (job.scenario === 'thought_set_mismatch') {
+            return { configOptions: buildConfigOptions(currentModelId, currentThoughtLevel) };
+          }
+          const row = findModel(currentModelId);
+          if (!row || !Array.isArray(row.levels) || !row.levels.includes(value)) {
+            throw new Error('unsupported thought level');
+          }
+          currentThoughtLevel = value;
+          return { configOptions: buildConfigOptions(currentModelId, currentThoughtLevel) };
+        }
+        throw new Error('unexpected config key: ' + key);
+      },
     }),
     close: async () => {},
     shutdown: async () => {},

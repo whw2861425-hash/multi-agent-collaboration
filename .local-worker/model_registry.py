@@ -205,7 +205,6 @@ def codex_verification_view(row):
             'verified': True,
             'label': '账户已验证',
             'verified_at': raw.get('verified_at'),
-            'task_id': raw.get('task_id'),
             'model': slug,
             'executor_version': raw.get('executor_version') or '',
             'source': 'codex_turn_completed',
@@ -240,6 +239,13 @@ def public_model(row):
     public["subagent"] = model_capabilities.public_block(row, identity=current_capability_identity(row))
     if row.get('provider') == 'codex':
         public['account_verification'] = codex_verification_view(row)
+    if row.get('provider') == 'antigravity':
+        import antigravity_worker
+        try:
+            public['thought_level'] = antigravity_worker.normalize_thought_level(row.get('thought_level'))
+        except ValueError:
+            public['thought_level'] = row.get('thought_level')
+        public['antigravity_thought'] = antigravity_worker.model_thought_view(row)
     return public
 
 
@@ -519,7 +525,7 @@ def upsert_codex_model(body, model_id=None):
 
 def upsert_antigravity_model(body, model_id=None):
     import antigravity_worker
-    if (set(body) - {'provider', 'model', 'default_agent', 'enabled', 'name'}
+    if (set(body) - {'provider', 'model', 'default_agent', 'enabled', 'name', 'thought_level'}
             or body.get('default_agent', 'antigravity') != 'antigravity'
             or type(body.get('enabled', True)) is not bool):
         raise ValueError('Antigravity 原生账户不接受 API、价格或其他执行端配置')
@@ -527,12 +533,19 @@ def upsert_antigravity_model(body, model_id=None):
     entry = antigravity_worker.catalog_model(requested)
     disabling_existing = (model_id is not None and body.get('enabled') is False
                           and isinstance(requested, str) and bool(requested))
-    if entry is None and not disabling_existing:
+    resetting_default_existing = (model_id is not None and 'thought_level' in body
+                                  and body.get('thought_level') in (None, '', antigravity_worker.THOUGHT_DEFAULT)
+                                  and isinstance(requested, str) and bool(requested))
+    if entry is None and not disabling_existing and not resetting_default_existing:
         raise ValueError('请先读取 Antigravity 模型目录并选择已列出的模型')
     model = entry['modelId'] if entry is not None else requested
     ident = antigravity_worker.model_row_id(model)
     if model_id is not None and model_id != ident:
         raise ValueError('Antigravity 原生模型标识不可换绑')
+    if 'thought_level' in body:
+        thought_level = antigravity_worker.validate_thought_level(model, body['thought_level'], entry=entry)
+    else:
+        thought_level = None
     with registry_lock():
         data = read_registry()
         previous = next((item for item in data['models'] if item['id'] == ident), None)
@@ -540,9 +553,15 @@ def upsert_antigravity_model(body, model_id=None):
             raise ValueError('模型标识已占用')
         if entry is None and (previous is None or previous.get('model') != model):
             raise ValueError('请先读取 Antigravity 模型目录并选择已列出的模型')
+        if thought_level is None:
+            try:
+                thought_level = antigravity_worker.normalize_thought_level((previous or {}).get('thought_level'))
+            except ValueError:
+                thought_level = antigravity_worker.THOUGHT_DEFAULT
         default_name = entry['name'] if entry is not None else (previous.get('name') or model)
-        row = {'id': ident, 'name': str(body.get('name') or default_name)[:100],
+        row = {'id': ident, 'name': str(body.get('name') or (previous or {}).get('name') or default_name)[:100],
                'provider': 'antigravity', 'model': model, 'default_agent': 'antigravity',
+               'thought_level': thought_level,
                'api_base': '', 'secret': '', 'api_key_env': '', 'bypass_proxy': False,
                'enabled': body.get('enabled', previous.get('enabled', True) if previous else True),
                'created_at': previous['created_at'] if previous else now(),

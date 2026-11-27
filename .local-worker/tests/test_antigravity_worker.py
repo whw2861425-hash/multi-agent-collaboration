@@ -105,6 +105,72 @@ class AntigravityWorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 execution_endpoints.update('antigravity', {'native_model': 'not-in-catalog'}, settings)
 
+    def test_catalog_preserves_real_thought_levels_and_marks_missing_as_unknown_or_unconfigurable(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(agy.registry, 'HERE', Path(directory)):
+            agy.registry.write_json(Path(directory) / agy.CATALOG, {
+                'release': agy.CLI_SHA512,
+                'status': 'ready',
+                'models': [
+                    {
+                        'modelId': 'm-four',
+                        'name': 'Four Level',
+                        'thought_level': {
+                            'status': 'supported',
+                            'default_value': 'high',
+                            'options': [{'value': v, 'name': v.upper()} for v in ('low', 'medium', 'high', 'xhigh')],
+                        },
+                    },
+                    {
+                        'modelId': 'm-three',
+                        'name': 'Three Level',
+                        'thought_level': {
+                            'status': 'supported',
+                            'default_value': 'medium',
+                            'options': [{'value': v, 'name': v.upper()} for v in ('low', 'medium', 'high')],
+                        },
+                    },
+                    {
+                        'modelId': 'm-none',
+                        'name': 'Unconfigurable',
+                        'thought_level': {'status': 'unconfigurable', 'options': []},
+                    },
+                    {'modelId': 'm-legacy', 'name': 'Legacy Catalog Row'},
+                ],
+            })
+            by_id = {row['modelId']: row for row in agy.catalog()['models']}
+            self.assertEqual(by_id['m-four']['thought_level']['status'], 'supported')
+            self.assertEqual(by_id['m-four']['thought_level']['levels'], ['low', 'medium', 'high', 'xhigh'])
+            self.assertEqual(by_id['m-four']['thought_level']['default_value'], 'high')
+            self.assertEqual(by_id['m-three']['thought_level']['levels'], ['low', 'medium', 'high'])
+            self.assertEqual(by_id['m-none']['thought_level']['status'], 'unconfigurable')
+            self.assertFalse(by_id['m-none']['thought_level']['configurable'])
+            self.assertEqual(by_id['m-legacy']['thought_level']['status'], 'unknown')
+            self.assertEqual(by_id['m-legacy']['thought_level']['levels'], [])
+
+            self.assertEqual(agy.validate_thought_level('m-four', 'xhigh'), 'xhigh')
+            self.assertEqual(agy.validate_thought_level('m-three', 'high'), 'high')
+            for mid in ('m-four', 'm-three', 'm-none', 'm-legacy'):
+                self.assertEqual(agy.validate_thought_level(mid, 'default'), 'default')
+                self.assertEqual(agy.validate_thought_level(mid, None), 'default')
+            for mid, level in [('m-three', 'xhigh'), ('m-none', 'low'), ('m-legacy', 'high'), ('m-four', '../bad')]:
+                with self.subTest(mid=mid, level=level), self.assertRaises(ValueError):
+                    agy.validate_thought_level(mid, level)
+
+    def test_legacy_model_and_task_snapshot_precedence(self):
+        legacy_row = {'provider': 'antigravity', 'model': 'm-legacy'}
+        view = agy.model_thought_view(legacy_row, entry={'modelId': 'm-legacy', 'name': 'Legacy'})
+        self.assertEqual(view['requested'], 'default')
+        self.assertTrue(view['is_default'])
+        self.assertEqual(view['catalog_status'], 'unknown')
+        self.assertTrue(view['valid_for_catalog'])
+
+        self.assertEqual(agy.task_thought_level({'id': 'legacy-task', 'model_snapshot': {'thought_level': 'xhigh'}}), 'default')
+        frozen_state = {'id': 'queued-task', 'antigravity_thought_level': 'high'}
+        self.assertEqual(agy.task_thought_level(frozen_state), 'high')
+        frozen_default = {'id': 'queued-default', 'antigravity_thought_level': 'default'}
+        self.assertEqual(agy.task_thought_level(frozen_default), 'default')
+
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js required')
 class AntigravityBridgeTests(unittest.TestCase):
@@ -120,7 +186,7 @@ class AntigravityBridgeTests(unittest.TestCase):
                                      capture_output=True, encoding='utf-8', check=True, timeout=10)
             self.assertEqual(json.loads(process.stdout), {'terminationBehavior': 'terminate'})
 
-    def _run(self, scenario, action='task', cancelled=False, kind='chat'):
+    def _run(self, scenario, action='task', cancelled=False, kind='chat', extra_job=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             install = {'executable': 'agy.exe',
@@ -137,6 +203,8 @@ class AntigravityBridgeTests(unittest.TestCase):
                 'files': [os.path.normcase(str(fixture))], 'model': 'fixture-model',
                 'attempt_file': str(root / 'attempt.flag'), 'guard_evidence': str(root / 'guard.jsonl'),
             })
+            if extra_job:
+                job.update(extra_job)
             if cancelled:
                 Path(job['cancel_file']).touch()
             path = root / 'job.json'
@@ -287,6 +355,148 @@ class AntigravityBridgeTests(unittest.TestCase):
                 self.assertEqual(result['outcome_unknown'], not before)
                 self.assertEqual(any(e['type'] == 'cancel_dispatched' for e in events), not before)
                 self.assertEqual(events[-1]['state'], 'not_created' if before else 'closed')
+
+    def test_catalog_queries_per_model_thought_levels_in_empty_session(self):
+        fixture_models = [
+            {'modelId': 'm-four', 'name': 'Four', 'defaultThought': 'high', 'levels': ['low', 'medium', 'high', 'xhigh']},
+            {'modelId': 'm-three', 'name': 'Three', 'defaultThought': 'medium', 'levels': ['low', 'medium', 'high']},
+            {'modelId': 'm-unconf', 'name': 'Unconfigurable', 'noThoughtOption': True},
+            {'modelId': 'm-unknown', 'name': 'Unknown', 'noConfigOptions': True},
+        ]
+        code, events, attempted = self._run('catalog', action='catalog', extra_job={'fixture_models': fixture_models})
+        self.assertEqual(code, 0)
+        self.assertFalse(attempted)
+        self.assertEqual([e['type'] for e in events], ['catalog', 'cleanup'])
+        self.assertEqual(events[-1], {'type': 'cleanup', 'state': 'closed'})
+        by_id = {row['modelId']: row['thought_level'] for row in events[0]['models']}
+        self.assertEqual(by_id['m-four']['status'], 'supported')
+        self.assertEqual(by_id['m-four']['levels'], ['low', 'medium', 'high', 'xhigh'])
+        self.assertEqual(by_id['m-four']['default_value'], 'high')
+        self.assertEqual(by_id['m-three']['status'], 'supported')
+        self.assertEqual(by_id['m-three']['levels'], ['low', 'medium', 'high'])
+        self.assertEqual(by_id['m-three']['default_value'], 'medium')
+        self.assertEqual(by_id['m-unconf']['status'], 'unconfigurable')
+        self.assertEqual(by_id['m-unconf']['levels'], [])
+        self.assertEqual(by_id['m-unknown']['status'], 'unknown')
+        self.assertEqual(by_id['m-unknown']['levels'], [])
+
+    def test_explicit_thought_level_and_native_default_emit_distinct_acp_receipts(self):
+        fixture_models = [
+            {'modelId': 'm-base', 'name': 'Base', 'defaultThought': 'high', 'levels': ['low', 'medium', 'high', 'xhigh']},
+            {'modelId': 'm-alt', 'name': 'Alt', 'defaultThought': 'medium', 'levels': ['low', 'medium', 'high']},
+        ]
+        # Explicit level after switching base model via setConfigOption('model') then setConfigOption('thought_level').
+        code, events, attempted = self._run(
+            'success',
+            extra_job={'model': 'm-alt', 'thought_level': 'high', 'fixture_models': fixture_models},
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(attempted)
+        receipt = next(e for e in events if e['type'] == 'thought_level')
+        self.assertEqual((receipt['requested'], receipt['applied'], receipt['verified'], receipt['model'], receipt['source']),
+                         ('high', 'high', True, 'm-alt', 'acp_set_config_option'))
+        self.assertEqual(events[-1], {'type': 'cleanup', 'state': 'closed'})
+
+        # Native default: requested='default', ACP observed applied='high'.
+        code_def, events_def, attempted_def = self._run(
+            'success',
+            extra_job={'model': 'm-base', 'thought_level': 'default', 'fixture_models': fixture_models},
+        )
+        self.assertEqual(code_def, 0)
+        self.assertTrue(attempted_def)
+        receipt_def = next(e for e in events_def if e['type'] == 'thought_level')
+        self.assertEqual((receipt_def['requested'], receipt_def['applied'], receipt_def['verified'], receipt_def['model']),
+                         ('default', 'high', True, 'm-base'))
+        self.assertEqual(receipt_def['source'], 'acp_config_options')
+
+    def test_explicit_thought_level_verification_failure_exits_before_send_and_closes_cleanly(self):
+        fixture_models = [
+            {'modelId': 'm-three', 'name': 'Three', 'defaultThought': 'high', 'levels': ['low', 'medium', 'high']},
+        ]
+        cases = [
+            ('success', 'xhigh', 'thought_level_unavailable'),
+            ('thought_set_mismatch', 'low', 'thought_level_mismatch'),
+            ('thought_set_unverified', 'low', 'thought_level_unverified'),
+            ('thought_set_model_drift', 'low', 'model_mismatch'),
+            ('no_set_config_option', 'low', 'thought_level_unsupported'),
+        ]
+        for scenario, level, expected_reason in cases:
+            with self.subTest(scenario=scenario, level=level):
+                code, events, attempted = self._run(
+                    scenario,
+                    extra_job={'model': 'm-three', 'thought_level': level, 'fixture_models': fixture_models},
+                )
+                self.assertEqual(code, 1)
+                self.assertFalse(attempted)
+                err = next(e for e in events if e['type'] == 'error')
+                self.assertEqual(err.get('reason'), expected_reason)
+                self.assertFalse(err.get('outcome_unknown'))
+                self.assertEqual(events[-1], {'type': 'cleanup', 'state': 'closed'})
+
+    def test_worker_honors_frozen_task_thought_snapshot_and_records_presend_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project, run = root / 'project', root / 'run'
+            project.mkdir()
+            run.mkdir()
+            source = project / 'fixture.txt'
+            source.write_text('known bytes', encoding='utf-8')
+            (run / 'prompt.txt').write_text('Read the staged fixture', encoding='utf-8')
+            # Task snapshot froze 'medium'; later model registry changed to 'xhigh'.
+            state = {'id': 'test-thought-snap', 'kind': 'chat', 'project': str(project), 'timeout': 5,
+                     'readonly_files': ['fixture.txt'], 'antigravity_thought_level': 'medium'}
+            latest_model = {'provider': 'antigravity', 'model': 'fixture-model', 'thought_level': 'xhigh'}
+            install = {'executable': 'agy.exe', 'node': shutil.which('node'),
+                       'acpx': str(ROOT / 'tests' / 'fixtures' / 'antigravity-acpx.mjs')}
+            settings = {'paid_allowed': True, 'enforce_paid_budget': False, 'enforce_model_call_limit': False}
+            def update(_path, **fields):
+                state.update(fields)
+                return state
+            with patch.object(agy.workflow_settings, 'snapshot', return_value=settings), \
+                    patch.object(panel_server, 'scope_gate'), patch.object(agy, 'installation', return_value=install), \
+                    patch.object(agy, 'availability', return_value={'ready': True}), \
+                    patch.object(agy.registry, 'patch_task', side_effect=update), \
+                    patch.object(agy.delegation_policy, 'record_executor'):
+                self.assertEqual(agy.run_task(run, state, latest_model), 0)
+            self.assertEqual(state['status'], 'completed')
+            self.assertEqual(state['antigravity_thought_level'], 'medium')
+            self.assertEqual(state['antigravity_thought_receipt']['requested'], 'medium')
+            self.assertEqual(state['antigravity_thought_receipt']['applied'], 'medium')
+            self.assertTrue(state['antigravity_thought_receipt']['verified'])
+            self.assertEqual(state['summary'], 'Antigravity 原生账户费用未知')
+            self.assertTrue(state['antigravity']['protection_verified'])
+            self.assertEqual(state['antigravity']['cleanup'], 'closed')
+
+            # Pre-send mismatch fails without prompt_attempted, with clean close and explicit receipt.
+            run_fail = root / 'run-fail'
+            run_fail.mkdir()
+            (run_fail / 'prompt.txt').write_text('Read the staged fixture', encoding='utf-8')
+            fail_state = {'id': 'test-thought-fail', 'kind': 'chat', 'project': str(project), 'timeout': 5,
+                          'readonly_files': ['fixture.txt'], 'antigravity_thought_level': 'xhigh'}
+            real_job = agy._job
+            def job_with_mismatch(*args, **kwargs):
+                built = real_job(*args, **kwargs)
+                built['scenario'] = 'thought_set_mismatch'
+                return built
+            def update_fail(_path, **fields):
+                fail_state.update(fields)
+                return fail_state
+            with patch.object(agy.workflow_settings, 'snapshot', return_value=settings), \
+                    patch.object(panel_server, 'scope_gate'), patch.object(agy, 'installation', return_value=install), \
+                    patch.object(agy, 'availability', return_value={'ready': True}), \
+                    patch.object(agy, '_job', side_effect=job_with_mismatch), \
+                    patch.object(agy.registry, 'patch_task', side_effect=update_fail), \
+                    patch.object(agy.delegation_policy, 'record_executor'):
+                self.assertEqual(agy.run_task(run_fail, fail_state, latest_model), 1)
+            self.assertEqual(fail_state['status'], 'failed')
+            self.assertFalse(fail_state['antigravity']['prompt_attempted'])
+            self.assertFalse(fail_state['antigravity']['outcome_unknown'])
+            self.assertEqual(fail_state['antigravity']['cleanup'], 'closed')
+            self.assertFalse((run_fail / agy.ATTEMPT).exists())
+            self.assertEqual(fail_state['antigravity_thought_receipt']['requested'], 'xhigh')
+            self.assertEqual(fail_state['antigravity_thought_receipt']['applied'], 'high')
+            self.assertFalse(fail_state['antigravity_thought_receipt']['verified'])
+            self.assertIn('thought_level_mismatch', fail_state['error'])
 
 
 if __name__ == '__main__':

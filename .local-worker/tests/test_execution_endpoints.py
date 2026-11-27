@@ -584,6 +584,152 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn(ag33_id, ag_manual['auto_models'])
         self.assertEqual(ep.gate('antigravity', registry.get_model(ag33_id), self.settings, automatic=False), 'antigravity')
 
+    def test_antigravity_per_model_thought_level_config_snapshot_and_observability(self):
+        import antigravity_worker
+
+        registry.write_json(self.root / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512,
+            'status': 'ready',
+            'models': [
+                {
+                    'modelId': 'gemini-4-neon',
+                    'name': 'Gemini 4 Neon',
+                    'thought_level': {
+                        'status': 'supported',
+                        'default_value': 'high',
+                        'options': [{'value': v, 'name': v.upper()} for v in ('low', 'medium', 'high', 'xhigh')],
+                    },
+                },
+                {
+                    'modelId': 'claude-sonnet-5.5',
+                    'name': 'Claude Sonnet 5.5',
+                    'thought_level': {
+                        'status': 'supported',
+                        'default_value': 'medium',
+                        'options': [{'value': v, 'name': v.upper()} for v in ('low', 'medium', 'high')],
+                    },
+                },
+                {
+                    'modelId': 'model-no-thought',
+                    'name': 'No Thought',
+                    'thought_level': {'status': 'unconfigurable', 'options': []},
+                },
+                {'modelId': 'model-legacy-cat', 'name': 'Legacy Catalog'},
+            ],
+        })
+        ep.update('antigravity', {'enabled': True}, self.settings)
+
+        # Register per-model thought levels (explicit + native default); reject unsupported values.
+        neon = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-neon', 'thought_level': 'xhigh'}}, self.settings)['model']
+        sonnet = ep.update('antigravity', {'register_native_model': {'model': 'claude-sonnet-5.5', 'thought_level': 'default'}}, self.settings)['model']
+        unconf = ep.update('antigravity', {'register_native_model': {'model': 'model-no-thought'}}, self.settings)['model']
+        legacy_cat = ep.update('antigravity', {'register_native_model': {'model': 'model-legacy-cat'}}, self.settings)['model']
+
+        self.assertEqual(neon['thought_level'], 'xhigh')
+        self.assertEqual(neon['thinking_level'], 'default')
+        self.assertEqual(neon['antigravity_thought']['levels'], ['low', 'medium', 'high', 'xhigh'])
+        self.assertEqual(sonnet['thought_level'], 'default')
+        self.assertEqual(sonnet['antigravity_thought']['levels'], ['low', 'medium', 'high'])
+        self.assertEqual(unconf['thought_level'], 'default')
+        self.assertEqual(unconf['antigravity_thought']['catalog_status'], 'unconfigurable')
+        self.assertEqual(legacy_cat['thought_level'], 'default')
+        self.assertEqual(legacy_cat['antigravity_thought']['catalog_status'], 'unknown')
+
+        for bad_payload in [
+            {'model': 'claude-sonnet-5.5', 'thought_level': 'xhigh'},
+            {'model': 'model-no-thought', 'thought_level': 'low'},
+            {'model': 'model-legacy-cat', 'thought_level': 'high'},
+        ]:
+            with self.subTest(bad_payload=bad_payload), self.assertRaises(ValueError):
+                ep.update('antigravity', {'register_native_model': bad_payload}, self.settings)
+        # Codex does not accept Antigravity's thought_level parameter.
+        with self.assertRaises(ValueError):
+            ep.update('codex', {'register_native_model': {'model': 'Sol', 'thought_level': 'high'}}, self.settings)
+
+        # Updating one model's thought_level does not disturb other models or endpoint defaults.
+        before_ep = ep.snapshot()['endpoints']['antigravity']
+        updated_sonnet = ep.update('antigravity', {'model_thought_level': {'model_id': sonnet['id'], 'thought_level': 'high'}}, self.settings)['model']
+        self.assertEqual(updated_sonnet['thought_level'], 'high')
+        self.assertEqual(registry.get_model(neon['id'])['thought_level'], 'xhigh')
+        self.assertEqual(ep.snapshot()['endpoints']['antigravity'], before_ep)
+        self.assertEqual(registry.list_models()['default_model'], 'local')
+
+        # Dispatch freezes task snapshot; later model config changes never mutate queued task.
+        proj = self.root / 'proj'
+        proj.mkdir()
+        (proj / 'note.txt').write_text('hello', encoding='utf-8')
+        body = {'kind': 'chat', 'prompt': 'inspect', 'model_id': sonnet['id'], 'route_mode': 'manual',
+                'project': str(proj), 'readonly_files': ['note.txt'], 'antigravity_thought_level': 'low'}
+        with patch.object(panel.EXECUTOR, 'submit'), \
+             patch.object(workflow_settings, 'snapshot', return_value=self.settings), \
+             patch.object(panel, 'connectivity_gate', return_value={'blocked': False, 'checked': False, 'message': '', 'verdict': '', 'check': None}):
+            queued = panel.submit_task(body)
+        self.assertEqual(queued['antigravity_thought_level'], 'high')
+        self.assertEqual(queued['antigravity']['thought_level']['requested'], 'high')
+        self.assertIsNone(queued['antigravity']['thought_level']['applied'])
+
+        # A model whose saved tier was withdrawn cannot be offered as a route alternative.
+        catalog_path = self.root / antigravity_worker.CATALOG
+        catalog = registry.read_json(catalog_path)
+        withdrawn = deepcopy(catalog)
+        withdrawn['models'][0]['thought_level']['options'].pop()
+        with patch.object(workflow_settings, 'snapshot', return_value=self.settings):
+            initial_preview = panel.preview_route(body)
+            self.assertEqual(initial_preview['resolved']['antigravity_thought_level'], 'high')
+            self.assertIn(neon['id'], {candidate['model_id'] for candidate in initial_preview['alternatives']})
+            registry.write_json(catalog_path, withdrawn)
+            updated_preview = panel.preview_route(body)
+            self.assertNotIn(neon['id'], {candidate['model_id'] for candidate in updated_preview['alternatives']})
+        registry.write_json(catalog_path, catalog)
+
+        # Updating sonnet while queued is allowed and keeps queued snapshot intact.
+        ep.update('antigravity', {'model_thought_level': {'model_id': sonnet['id'], 'thought_level': 'low'}}, self.settings)
+        self.assertEqual(registry.get_model(sonnet['id'])['thought_level'], 'low')
+        saved_queued = registry.read_task(registry.task_dir(queued['id'], str(proj)))
+        self.assertEqual(saved_queued['antigravity_thought_level'], 'high')
+
+        # HTTP thought_level-only save works while task is queued and preserves queued snapshot.
+        server = ThreadingHTTPServer(('127.0.0.1', 0), panel.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        opener = build_opener(ProxyHandler({}))
+        headers = {'Content-Type': 'application/json', 'X-Panel-Token': panel.TOKEN}
+        url = f'http://127.0.0.1:{server.server_port}/api/models/{sonnet["id"]}/save'
+        with opener.open(Request(url, data=json.dumps({'thought_level': 'default'}).encode(), headers=headers)) as resp:
+            self.assertEqual(json.load(resp)['thought_level'], 'default')
+        self.assertEqual(registry.read_task(registry.task_dir(queued['id'], str(proj)))['antigravity_thought_level'], 'high')
+
+        # Observability separates requested level and ACP receipt, and handles legacy tasks honestly.
+        obs_new = panel.observability_view({
+            'id': 't-new', 'engine': 'antigravity', 'kind': 'chat', 'model': 'gemini-4-neon',
+            'antigravity_thought_level': 'default',
+            'antigravity_thought_receipt': {'requested': 'default', 'applied': 'high', 'verified': True,
+                                            'model': 'gemini-4-neon', 'source': 'acp_config_options'},
+        })
+        self.assertEqual(obs_new['antigravity_thought']['requested'], 'default')
+        self.assertEqual(obs_new['antigravity_thought']['applied'], 'high')
+        self.assertFalse(obs_new['cost']['known'])
+        self.assertEqual(obs_new['cost']['billing_source'], 'antigravity-native-account')
+
+        obs_legacy = panel.observability_view({'id': 't-old', 'engine': 'antigravity', 'kind': 'chat', 'model': 'gemini-4-neon'})
+        self.assertEqual(obs_legacy['antigravity_thought']['requested'], 'legacy_unset')
+        self.assertIsNone(obs_legacy['antigravity_thought']['applied'])
+        self.assertEqual(obs_legacy['antigravity_thought']['source'], 'legacy_unrecorded')
+
+        # Authorization still refuses dispatch when hard budget or call caps are enforced.
+        for bad_settings in [
+            {**self.settings, 'paid_allowed': False},
+            {**self.settings, 'enforce_paid_budget': True},
+            {**self.settings, 'enforce_model_call_limit': True},
+        ]:
+            with self.subTest(bad_settings=bad_settings), \
+                 patch.object(panel.EXECUTOR, 'submit'), \
+                 patch.object(workflow_settings, 'snapshot', return_value=bad_settings), \
+                 self.assertRaises(ValueError):
+                panel.submit_task(body)
+
 
 if __name__ == '__main__':
     unittest.main()
