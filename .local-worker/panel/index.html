@@ -8,7 +8,7 @@
 <div class="app">
   <header class="topbar tool-header">
     <h1>模型工作台</h1>
-    <div class="header-actions"><span id="sync" class="sync"><span class="dot"></span>实时同步</span><select id="theme-mode" class="theme-select" aria-label="外观主题" title="外观主题"><option value="system">跟随系统</option><option value="light">浅色模式</option><option value="dark">深色模式</option></select><select id="font-scale" class="theme-select" aria-label="字号大小" title="字号大小"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option><option value="xlarge">特大</option></select><button class="button secondary" id="task-history-open" title="按当前绑定项目查看并管理历史任务记录">任务记录管理</button><button class="button secondary" id="add-model">＋ 添加模型</button><button class="button primary" id="new-task">＋ 分派任务</button></div>
+    <div class="header-actions"><span id="sync" class="sync"><span class="dot"></span>实时同步</span><select id="theme-mode" class="theme-select" aria-label="外观主题" title="外观主题"><option value="system">跟随系统</option><option value="light">浅色模式</option><option value="dark">深色模式</option></select><select id="font-scale" class="theme-select" aria-label="字号大小" title="字号大小"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option><option value="xlarge">特大</option></select><button type="button" class="button secondary" id="guide-open" aria-label="打开使用说明" title="查看 30 秒上手、界面地图、验收规则与常见问题" aria-haspopup="dialog" aria-controls="guide-dialog">使用说明</button><button type="button" class="button secondary" id="task-history-open" title="按当前绑定项目查看并管理历史任务记录">任务记录管理</button><button type="button" class="button secondary" id="add-model" title="配置新的本地或线上 API 执行模型">＋ 添加模型</button><button type="button" class="button primary primary-cta" id="new-task" title="向当前项目分派咨询分析或文件修改任务">＋ 分派任务</button></div>
   </header>
   <section class="project-view-bar" aria-label="当前项目">
     <span class="project-current-label">当前项目</span>
@@ -32,7 +32,21 @@
   </section>
   <section id="execution-activity" class="execution-activity" aria-label="全局执行状态" hidden></section>
   <section id="usage-bar" class="usage-bar" aria-label="GPT Codex 额度"><div class="usage-heading"><strong id="usage-title" title="当前 Codex 登录账号的共享额度，不是 API 余额或当前聊天的 token 数">GPT / Codex 额度</strong><span id="usage-status" class="subtle">正在读取…</span><button id="usage-refresh" class="text-button">刷新</button></div><div id="usage-windows" class="usage-windows"></div><p id="usage-error" class="field-hint" hidden></p><p id="usage-source" class="field-hint usage-source" hidden></p></section>
-  <section class="workflow-bar" aria-label="协作总开关"><div><label class="workflow-switch"><input type="checkbox" id="workflow-toggle" role="switch"><span>多 Agent 协作</span><strong id="workflow-mode">正在读取…</strong></label><p id="workflow-description">关闭时按 Codex 默认方式工作。</p></div><div class="workflow-budget"><span id="budget-summary"></span><span id="workflow-scope-summary" class="subtle" title="全局执行模型范围"></span><button class="button secondary" id="workflow-settings">预算与权限</button></div><div class="workflow-context"><span id="delegation-stats" hidden></span><span>默认：<strong id="default-name">正在读取…</strong></span><div class="agent-entry" hidden id="model-agent-entry" role="group" aria-label="各模型的默认执行 Agent"><span class="agent-entry-title">模型默认执行 Agent</span><label>模型<select id="agent-entry-model" class="agent-entry-select" aria-label="要设置默认执行 Agent 的模型" title="选择任一已配置模型；只修改这一个模型"></select></label><label>执行 Agent<select id="agent-entry-agent" class="agent-entry-select" aria-label="该模型的默认执行 Agent" title="该模型新任务的默认执行 Agent；本次分派显式指定仍然优先，已有任务保持原 Agent"></select></label><button class="button secondary" id="agent-entry-save" type="button" title="只保存这个模型的默认执行 Agent，不修改模型连接、密钥、参数或全局设置">保存</button><span id="agent-entry-status" class="subtle" role="status">正在读取…</span></div><button class="button secondary" id="agent-settings-open" hidden type="button">各执行 Agent 参数设置</button><span id="agent-state" hidden class="subtle">正在读取执行器…</span><span id="delegation-summary" class="subtle"></span></div><p id="workflow-error" class="form-error" role="alert" hidden></p></section>
+  <section class="workflow-bar" aria-label="协作总开关"><div><label class="workflow-switch"><input type="checkbox" id="workflow-toggle" role="switch"><span>多 Agent 协作</span><strong id="workflow-mode">正在读取…</strong></label><p id="workflow-description">关闭时按 Codex 默认方式工作。</p></div><div class="workflow-budget"><span id="budget-summary"></span><span id="workflow-scope-summary" class="subtle" title="全局执行模型范围"></span><button type="button" class="button secondary" id="workflow-settings">预算与权限</button></div><div class="workflow-context"><span id="delegation-stats" hidden></span><span>默认：<strong id="default-name">正在读取…</strong></span><div class="agent-entry" hidden id="model-agent-entry" role="group" aria-label="各模型的默认执行 Agent"><span class="agent-entry-title">模型默认执行 Agent</span><label>模型<select id="agent-entry-model" class="agent-entry-select" aria-label="要设置默认执行 Agent 的模型" title="选择任一已配置模型；只修改这一个模型"></select></label><label>执行 Agent<select id="agent-entry-agent" class="agent-entry-select" aria-label="该模型的默认执行 Agent" title="该模型新任务的默认执行 Agent；本次分派显式指定仍然优先，已有任务保持原 Agent"></select></label><button class="button secondary" id="agent-entry-save" type="button" title="只保存这个模型的默认执行 Agent，不修改模型连接、密钥、参数或全局设置">保存</button><span id="agent-entry-status" class="subtle" role="status">正在读取…</span></div><button class="button secondary" id="agent-settings-open" hidden type="button">各执行 Agent 参数设置</button><span id="agent-state" hidden class="subtle">正在读取执行器…</span><span id="delegation-summary" class="subtle"></span></div><p id="workflow-error" class="form-error" role="alert" hidden></p></section>
+  <section class="onboarding-guide" id="onboarding-guide" aria-label="新手三步引导" hidden>
+    <div class="onboarding-head">
+      <div class="onboarding-title-group">
+        <span class="onboarding-badge">快速上手</span>
+        <strong>三步开始协作：选择项目 → 配置执行端 → 分派任务</strong>
+        <span id="onboarding-summary" class="subtle">按顺序完成以下三步，执行完成后再做独立验收。</span>
+      </div>
+      <div class="onboarding-head-actions">
+        <button type="button" class="text-button" id="onboarding-open-guide" data-onboarding-action="open-guide">查看完整使用说明</button>
+        <button type="button" class="button secondary onboarding-dismiss-btn" id="onboarding-dismiss" aria-label="关闭新手引导">关闭引导</button>
+      </div>
+    </div>
+    <div id="onboarding-steps" class="onboarding-steps"></div>
+  </section>
   <section class="goals-panel" id="goals-panel" aria-label="当前需求进度" hidden>
     <div class="goals-row">
       <button type="button" class="goals-row-toggle" id="goals-toggle" aria-expanded="false" aria-controls="goals-detail"><span class="goals-caret" aria-hidden="true">▸</span><span class="goals-row-label">当前需求进度</span><span class="goals-row-summary" id="goals-summary">正在读取…</span></button>
@@ -53,7 +67,7 @@
   </section>
   <main class="workspace">
     <aside class="models-panel"><div class="section-heading"><h2>执行端 <span id="model-count" class="count">0</span></h2><button class="text-button" id="add-model-small">添加模型</button></div><p id="endpoint-summary" class="section-note" role="status"></p><div id="models" class="model-grid"></div></aside>
-    <section class="activity-panel"><div class="section-heading"><h2>任务动态</h2><span class="subtle">按顺序执行</span></div><div class="filters" role="group" aria-label="任务筛选"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="active">执行中</button><button class="filter" data-filter="completed">执行完成</button><button class="filter" data-filter="failed">异常</button></div><div id="task-list" class="task-list"></div><section id="task-detail" class="task-detail" aria-label="任务详情"></section></section>
+    <section class="activity-panel"><div class="section-heading"><h2>任务动态</h2><span class="subtle">按顺序执行 · 执行完成 ≠ 验收通过</span></div><div class="filters" role="group" aria-label="任务筛选"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="active">执行中</button><button class="filter" data-filter="completed">执行完成</button><button class="filter" data-filter="failed">异常</button></div><div id="status-legend" class="status-legend" role="note" aria-label="任务状态与验收区分说明"><span class="status-legend-title">状态区分</span><span class="badge running">执行中</span><span class="badge queued">等待 / 待恢复</span><span class="badge completed-unverified">执行完成 · 待验收</span><span class="badge completed accepted">✓ 已独立验收</span><span class="badge failed">失败 / 退回</span><span class="status-legend-note">执行完成仅代表执行器结束，独立验收通过后才显示“已验收”。</span></div><div id="task-list" class="task-list"></div><section id="task-detail" class="task-detail" aria-label="任务详情"></section></section>
   </main>
   <footer><span id="last-sync">正在连接面板…</span></footer>
 </div>
@@ -72,7 +86,7 @@
     <label>思考等级<div class="input-action"><select id="model-thinking-level"><option value="default">沿用默认</option></select><button type="button" class="button secondary" id="model-thinking-probe">读取引擎默认</button></div></label><p class="field-hint" id="model-thinking-note"></p>
     <label>API Key <span class="optional">自建服务无认证可留空</span><input id="model-key" type="password" autocomplete="new-password" placeholder="仅保存在这台电脑，以 Windows 用户密钥加密"></label><div id="key-hint" class="field-hint"></div>
     <label>模型 ID<div class="input-action"><input id="model-code" required list="discovered-models" placeholder="填写服务端的准确模型 ID" spellcheck="false"><button type="button" class="button secondary" id="discover-models">读取列表</button></div><datalist id="discovered-models"></datalist></label>
-    <label>默认执行 Agent<select id="model-default-agent"><option value="follow_global">跟随全局默认</option><option value="dsh">DeepSeek Harness</option><option value="pi">Pi Agent</option></select></label><p class="field-hint" id="model-default-agent-hint">仅决定使用这个模型的新任务由谁执行；优先级为本次显式指定 &gt; 模型默认 &gt; 全局默认。已有任务、续接和整改保留原 Agent 快照。</p>
+    <div class="field-wrap"><div class="field-label-row"><label for="model-default-agent">默认执行 Agent</label><button type="button" class="help-tip-btn" id="help-btn-model-default-agent" aria-label="查看「默认执行 Agent」说明" aria-expanded="false" aria-controls="help-panel-model-default-agent" title="决定使用此模型的新任务默认由哪个执行 Agent 承载">?</button></div><select id="model-default-agent" aria-describedby="model-default-agent-hint"><option value="follow_global">跟随全局默认</option><option value="dsh">DeepSeek Harness</option><option value="pi">Pi Agent</option></select></div><div id="help-panel-model-default-agent" class="help-tip-panel" role="note" hidden>新任务按「本次显式指定 &gt; 模型默认 Agent &gt; 全局回退」解析；这里只影响这个模型的新任务，不改连接参数，也不会改变已派发或续接中的任务。</div><p class="field-hint" id="model-default-agent-hint">仅决定使用这个模型的新任务由谁执行；优先级为本次显式指定 &gt; 模型默认 &gt; 全局默认。已有任务、续接和整改保留原 Agent 快照。</p>
     <div class="form-grid"><label>上下文窗口 / tokens<input id="model-input" type="number" value="32768" min="64" max="1048576" required></label><label>单次最大输出 / tokens<input id="model-output" type="number" value="4096" min="64" max="131072" required></label></div><p class="field-hint">上下文包括输入、会话历史、工具结果及输出；较大的窗口不会自动填满。更改后请新建执行会话。</p>
 
     <details><summary>其他服务商单价 · 人民币 / 百万 tokens</summary><p class="field-hint">DeepSeek 官方接口自动使用已核对的峰谷单价；GLM 或第三方需填写价格才能用于付费路由。留空表示未确认价格。</p><div class="form-grid"><label>输入 / 未命中<input id="model-price-input" type="number" min="0" max="10000" step="any"></label><label>输入 / 缓存命中<input id="model-price-cache" type="number" min="0" max="10000" step="any"></label></div><label>输出<input id="model-price-output" type="number" min="0" max="10000" step="any"></label></details>
@@ -96,15 +110,15 @@
 </dialog>
 <dialog id="task-dialog">
   <form id="task-form"><div class="dialog-heading"><div><span class="eyebrow">NEW TASK</span><h2>分派一个任务</h2></div><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div>
-    <div class="form-grid"><label>模型选择<select id="task-route"><option value="auto">自动路由 · 能力与总成本</option><option value="manual">手动指定</option></select></label><label>任务类型<select id="task-kind"><option value="chat">咨询 / 分析</option><option value="edit">修改项目文件</option></select></label></div><label id="task-model-field">执行模型<select id="task-model" required></select></label>
-    <label>执行 Agent（默认使用模型默认）<select id="task-engine"><option value="model_default">使用模型默认（推荐）</option><option value="dsh">DeepSeek Harness · 可使用工具、继续会话</option><option value="pi">Pi Agent · 可使用工具、继续会话</option><option value="direct">直接询问模型 · 简单咨询</option><option value="aider">Aider · 文件修改</option></select></label><p id="task-agent-hint" class="field-hint">不额外指定时按“所选模型保存的默认 Agent，其次全局默认”执行；显式选择会覆盖本次任务。</p><p id="task-session-hint" class="field-hint">新任务使用独立会话；任务结束后可以继续追问。</p>
+    <div class="form-grid"><div class="field-wrap"><div class="field-label-row"><label for="task-route">模型选择</label><button type="button" class="help-tip-btn" id="help-btn-task-route" aria-label="查看「自动路由与手动指定」说明" aria-expanded="false" aria-controls="help-panel-task-route" title="自动路由由工作台按能力、范围与成本选模型；手动指定固定使用所选模型">?</button></div><select id="task-route" aria-describedby="task-route-help" title="自动路由需开启多 Agent 协作；手动指定固定使用所选模型"><option value="auto">自动路由 · 能力与总成本</option><option value="manual">手动指定</option></select><p class="field-hint compact-hint" id="task-route-help">自动路由按能力与成本选候选；手动指定固定使用所选模型。</p><div id="help-panel-task-route" class="help-tip-panel" role="note" hidden>自动路由仅在开启“多 Agent 协作”时可用，会按执行端开关、模型范围、预算与复杂度自动挑选候选；手动指定则直接发给你选中的模型。下方“预览选择”只做判断，不调用模型。</div></div><div class="field-wrap"><div class="field-label-row"><label for="task-kind">任务类型</label><button type="button" class="help-tip-btn" id="help-btn-task-kind" aria-label="查看「任务类型 chat 与 edit」说明" aria-expanded="false" aria-controls="help-panel-task-kind" title="chat 为只读咨询/分析，edit 允许修改项目文件">?</button></div><select id="task-kind" aria-describedby="task-kind-help" title="chat 只读分析不改文件；edit 允许修改项目文件"><option value="chat">咨询 / 分析</option><option value="edit">修改项目文件</option></select><p class="field-hint compact-hint" id="task-kind-help">chat 保持只读分析；edit 允许修改项目文件。</p><div id="help-panel-task-kind" class="help-tip-panel" role="note" hidden>咨询 / 分析（chat）不改项目文件，适合调查、审查与方案设计；修改项目文件（edit）允许执行端编辑代码并可附带测试命令，但执行完成不等于验收通过。</div></div></div><label id="task-model-field">执行模型<select id="task-model" required></select></label>
+    <div class="field-wrap"><div class="field-label-row"><label for="task-engine">执行 Agent（默认使用模型默认）</label><button type="button" class="help-tip-btn" id="help-btn-task-engine" aria-label="查看「执行 Agent：模型默认与本次覆盖」说明" aria-expanded="false" aria-controls="help-panel-task-engine" title="推荐沿用模型默认；仅本次需临时切换执行器时显式指定">?</button></div><select id="task-engine" aria-describedby="task-agent-hint" title="默认继承所选模型的默认执行 Agent；显式选择仅覆盖本次任务"><option value="model_default">使用模型默认（推荐）</option><option value="dsh">DeepSeek Harness · 可使用工具、继续会话</option><option value="pi">Pi Agent · 可使用工具、继续会话</option><option value="direct">直接询问模型 · 简单咨询</option><option value="aider">Aider · 文件修改</option></select><div id="help-panel-task-engine" class="help-tip-panel" role="note" hidden>优先级固定为：本次显式指定 &gt; 所选模型的默认 Agent &gt; 全局回退。保持“使用模型默认（推荐）”时不会写入覆盖；显式选择只覆盖这一次任务，已有任务和续接保留原 Agent。</div></div><p id="task-agent-hint" class="field-hint">不额外指定时按“所选模型保存的默认 Agent，其次全局默认”执行；显式选择会覆盖本次任务。</p><p id="task-session-hint" class="field-hint">新任务使用独立会话；任务结束后可以继续追问。</p>
     <label>任务名称 <span class="optional">可选</span><input id="task-title" maxlength="100" placeholder="例如：审查登录逻辑"></label><label>任务内容<textarea id="task-prompt" rows="5" required placeholder="写清目标、需要保留的行为与验收条件。" maxlength="50000"></textarea></label>
-<div id="project-field"><label>项目文件夹 <span class="optional" id="project-hint">分析任务可选，留空使用独立工作目录</span><input id="task-project" placeholder="笔记本上的项目绝对路径" spellcheck="false"></label></div><div id="edit-fields" hidden><label>文件约束<select id="task-write-scope"><option value="">按执行端默认 · 原生 Agent 自主执行</option><option value="declared_files">仅允许修改指定文件</option></select></label><label>预期交付文件 <span class="optional">自主执行时可留空；限定文件时每行一个</span><textarea id="task-files" rows="3" placeholder="src/main.py&#10;README.md" spellcheck="false"></textarea></label><label>测试命令 <span class="optional">可选，执行完成后运行</span><input id="task-test" placeholder="例如：python -m pytest" spellcheck="false" aria-describedby="task-edit-hint"></label><p class="field-hint" id="task-edit-hint">执行完成后，仍需要检查实际改动与测试结果。</p></div>
+<div id="project-field"><label>项目文件夹 <span class="optional" id="project-hint">分析任务可选，留空使用独立工作目录</span><input id="task-project" placeholder="笔记本上的项目绝对路径" spellcheck="false"></label></div><div id="edit-fields" hidden><div class="field-wrap"><div class="field-label-row"><label for="task-write-scope">文件约束</label><button type="button" class="help-tip-btn" id="help-btn-write-scope" aria-label="查看「写权限范围与预期交付文件」说明" aria-expanded="false" aria-controls="help-panel-write-scope" title="默认按执行端权限自主执行；选择仅允许修改指定文件时按下方白名单约束">?</button></div><select id="task-write-scope" aria-describedby="task-write-scope-help" title="决定写任务是在项目权限内自主执行还是限定文件白名单"><option value="">按执行端默认 · 原生 Agent 自主执行</option><option value="declared_files">仅允许修改指定文件</option></select><p class="field-hint compact-hint" id="task-write-scope-help">自主执行允许在授权范围内配合修改；限定文件模式只允许改动下方列出的路径。</p><div id="help-panel-write-scope" class="help-tip-panel" role="note" hidden>默认模式下执行端按已保存的访问权限自主修改并可创建必要辅助文件，“预期交付文件”可留空；切换为“仅允许修改指定文件”后，必须逐行填写相对路径。</div></div><div class="field-wrap"><div class="field-label-row"><label for="task-files">预期交付文件 <span class="optional">自主执行时可留空；限定文件时每行一个</span></label><button type="button" class="help-tip-btn" id="help-btn-task-files" aria-label="查看「预期交付文件」说明" aria-expanded="false" aria-controls="help-panel-task-files" title="填写相对路径清单，每行一个文件">?</button></div><textarea id="task-files" rows="3" placeholder="src/main.py&#10;README.md" spellcheck="false" aria-describedby="task-files-help"></textarea><p class="field-hint compact-hint" id="task-files-help">填写项目内相对路径（每行一个）；自主执行时作为预期成果清单，限定文件时作为写权限白名单。</p><div id="help-panel-task-files" class="help-tip-panel" role="note" hidden>写清预期交付文件有助于主脑聚焦验收与交接；若文件约束为“仅允许修改指定文件”，未列出的文件将禁止修改。</div></div><div class="field-wrap"><div class="field-label-row"><label for="task-test">测试命令 <span class="optional">可选，执行完成后运行</span></label><button type="button" class="help-tip-btn" id="help-btn-task-isolation" aria-label="查看「编辑任务与工作区隔离」说明" aria-expanded="false" aria-controls="help-panel-task-isolation" title="编辑任务在 Git 仓库中可使用独立 worktree 隔离，非 Git 项目保持串行">?</button></div><input id="task-test" placeholder="例如：python -m pytest" spellcheck="false" aria-describedby="task-edit-hint"><div id="help-panel-task-isolation" class="help-tip-panel" role="note" hidden>工作区隔离要求项目目录是 Git 仓库根目录且可解析 HEAD 基线，否则保持串行（绝不自动 git init）。工作区只隔离代码文件与分支，不隔离端口、数据库或外部服务。</div></div><p class="field-hint" id="task-edit-hint">执行完成后，仍需要检查实际改动与测试结果。</p></div>
     <details class="capability-settings" id="task-routing-settings"><summary>任务要求与路由预览</summary><div class="form-grid"><label>任务类别<select id="task-category"><option value="analysis">内容 / 逻辑分析</option><option value="code_small">小范围代码修改</option><option value="code_multi">多文件修改 / 架构</option><option value="debug">疑难排查</option><option value="writing">文案 / 文档</option><option value="extract">信息提取 / 重复工作</option><option value="tests">测试</option><option value="other">其他</option></select></label><label>复杂度<select id="task-complexity"><option value="simple">简单</option><option value="medium">中等</option><option value="complex">复杂</option></select></label></div><div class="form-grid"><label>预计输入 / tokens<input id="task-input-estimate" type="number" value="8192" min="1" max="1048576" required></label><label>需要输出 / tokens<input id="task-output-estimate" type="number" value="4096" min="1" max="131072" required></label></div><label>预计模型请求次数<input id="task-calls-estimate" type="number" min="1" max="100000" value="1" required></label><label>单请求输出目标 / tokens <span class="optional">可选，仅约束本次请求</span><input id="task-request-output" type="number" min="1" max="131072" placeholder="留空使用模型默认上限"></label><p class="field-hint" id="task-output-hint">模型最大输出与上下文窗口是能力上限；请求输出目标只约束本次请求，不修改模型预设。</p><button type="button" class="button secondary" id="preview-route">预览选择 · 不调用模型</button><p id="route-preview" class="field-hint" aria-live="polite">预览只用于判断，实际发送前会再次检查。</p></details>
     <label>任务总时限 / 秒（0 表示不限）<input id="task-timeout" type="number" min="0" max="2147483" value="0" required></label><p class="field-hint">默认不按运行时长停止任务，可手动停止。仅在需要时填写可选时限（至少30秒）；单次接口异常与连接超时仍会处理。</p><p id="task-error" class="form-error" role="alert"></p><div class="dialog-footer"><button type="button" class="button secondary close-dialog">取消</button><button type="submit" class="button primary">分派任务 →</button></div>
   </form>
 </dialog>
-<dialog id="workflow-dialog"><form id="workflow-form"><div class="dialog-heading"><h2>预算与执行权限</h2><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><div class="workflow-scroll"><label class="workflow-scope-field" for="workflow-max-parallel">同时执行任务上限<select id="workflow-max-parallel"><option value="1">1 · 串行（默认）</option><option value="2">2 个任务</option><option value="3">3 个任务</option><option value="4">4 个任务</option><option value="5">5 个任务</option><option value="6">6 个任务</option><option value="7">7 个任务</option><option value="8">8 个任务</option></select></label><p class="field-hint">这是全局上限，并非每个模型的并发数。同一模型、共享后端或原生账户通道仍会排队；同项目未隔离的写任务独占项目。独立任务副本可并行，端口、数据库等外部资源不会被 Git 工作区隔离。降低上限不会取消正在执行的任务；费用、权限和独立验收规则保持生效。</p><details class="endpoint-legacy-scope"><summary>兼容设置：本地 / 付费模型范围</summary><label class="workflow-scope-field" for="workflow-scope">全局执行模型范围<select id="workflow-scope"><option value="all">全部模型（兼容默认）</option><option value="paid_only">仅付费模型</option><option value="local_only">仅本地/自建模型</option></select></label><p class="field-hint">本地/自建模型包括家中电脑上的模型；付费模型包括 DeepSeek 等已配置的线上服务。此设置对所有项目生效，限制执行任务所用的模型。所选范围内没有可用模型时会明确提示；手动指定、续接和恢复任务也不能跨范围执行。切换后，已在执行的任务继续运行，排队任务在开始前检查新范围。</p><p class="field-hint" id="workflow-scope-hint">“仅付费”不会自动开启付费授权，也不会绕过余额、预算或请求次数限制；“仅本地”不会调用付费候选。</p></details><p class="field-hint">新任务先按执行端卡片的启用状态筛选；已有兼容范围限制仍然保留，与卡片开关共同生效。</p><label class="workflow-paid"><input id="workflow-paid" type="checkbox">允许工作台任务使用付费模型</label><p class="field-hint">开启后，主脑可选择已配置的线上模型；总开关关闭时仍可手动派发。这是独立于执行模型范围的付费授权。</p><label class="workflow-paid"><input id="workflow-enforce-budget" type="checkbox">启用金额上限（达到后停止后续请求）</label><p class="field-hint">关闭金额上限后，仍记录按用量计算费用与待核对项，不按下列金额阻止执行；未返回用量的请求显示“待核对”，不会伪造成 0 元。余额不足时请充值；请求次数由下面的独立开关控制。</p><div class="form-grid"><label>每项任务上限 / ¥<input id="workflow-task-budget" type="number" min="0" max="1000" step="0.01" required></label><label>每天上限 / ¥<input id="workflow-daily-budget" type="number" min="0" max="1000" step="0.01" required></label></div><label class="workflow-paid"><input id="workflow-enforce-calls" type="checkbox">启用模型请求次数上限</label><label>每项任务最多模型请求次数<input id="workflow-max-calls" type="number" min="1" max="30" required></label><p class="field-hint">金额上限按“按用量计算费用”判断：用接口返回的 usage（输入、缓存命中/未命中、实际输出，含推理输出）与请求发出时的单价结算，达到每任务或每日上限（含相等）后停止后续请求，仍不是供应商账单硬封顶。未返回有效 usage、HTTP 失败或流中断的请求记为“待核对”，金额上限开启时会因费用待核对阻止新付费请求，但不会把预留当作已花金额。最大输出预留只作审计和参考，不因下一次预留过大提前停止。新请求的未知费用需要核对；历史估算不参与当前预算判断。单次正在进行的请求可能跨过上限。费用只统计本工作台，日期按北京时间。</p><p id="workflow-form-error" class="form-error" role="alert"></p></div><div class="dialog-footer"><p id="workflow-save-status" role="status">修改后请点击保存设置才会生效</p><button type="button" class="button secondary close-dialog">取消</button><button type="submit" class="button primary">保存设置</button></div></form></dialog>
+<dialog id="workflow-dialog"><form id="workflow-form"><div class="dialog-heading"><h2>预算与执行权限</h2><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><div class="workflow-scroll"><div class="field-wrap"><div class="field-label-row"><label class="workflow-scope-field" for="workflow-max-parallel">同时执行任务上限</label><button type="button" class="help-tip-btn" id="help-btn-workspace-isolation" aria-label="查看「工作区隔离与并发上限」说明" aria-expanded="false" aria-controls="help-panel-workspace-isolation" title="工作区隔离要求项目是 Git 仓库根目录，否则保持串行；不隔离端口或数据库">?</button></div><select id="workflow-max-parallel" aria-describedby="workflow-isolation-help" title="默认 1（串行）；并行编辑需要 Git 工作区隔离"><option value="1">1 · 串行（默认）</option><option value="2">2 个任务</option><option value="3">3 个任务</option><option value="4">4 个任务</option><option value="5">5 个任务</option><option value="6">6 个任务</option><option value="7">7 个任务</option><option value="8">8 个任务</option></select></div><div id="help-panel-workspace-isolation" class="help-tip-panel" role="note" hidden>工作区隔离要求项目是 Git 仓库根目录且能解析 HEAD 基线，非 Git 项目自动保持串行（绝不自动 git init）。即使调高上限，同一模型、同一账户通道仍互斥，且端口、数据库等外部资源不会被 Git 工作区隔离。</div><p class="field-hint" id="workflow-isolation-help">这是全局上限，并非每个模型的并发数。同一模型、共享后端或原生账户通道仍会排队；同项目未隔离的写任务独占项目。独立任务副本可并行，端口、数据库等外部资源不会被 Git 工作区隔离。降低上限不会取消正在执行的任务；费用、权限和独立验收规则保持生效。</p><details class="endpoint-legacy-scope"><summary>兼容设置：本地 / 付费模型范围</summary><label class="workflow-scope-field" for="workflow-scope">全局执行模型范围<select id="workflow-scope"><option value="all">全部模型（兼容默认）</option><option value="paid_only">仅付费模型</option><option value="local_only">仅本地/自建模型</option></select></label><p class="field-hint">本地/自建模型包括家中电脑上的模型；付费模型包括 DeepSeek 等已配置的线上服务。此设置对所有项目生效，限制执行任务所用的模型。所选范围内没有可用模型时会明确提示；手动指定、续接和恢复任务也不能跨范围执行。切换后，已在执行的任务继续运行，排队任务在开始前检查新范围。</p><p class="field-hint" id="workflow-scope-hint">“仅付费”不会自动开启付费授权，也不会绕过余额、预算或请求次数限制；“仅本地”不会调用付费候选。</p></details><p class="field-hint">新任务先按执行端卡片的启用状态筛选；已有兼容范围限制仍然保留，与卡片开关共同生效。</p><label class="workflow-paid"><input id="workflow-paid" type="checkbox">允许工作台任务使用付费模型</label><p class="field-hint">开启后，主脑可选择已配置的线上模型；总开关关闭时仍可手动派发。这是独立于执行模型范围的付费授权。</p><div class="checkbox-help-row"><label class="workflow-paid"><input id="workflow-enforce-budget" type="checkbox" aria-describedby="workflow-budget-help">启用金额上限（达到后停止后续请求）</label><button type="button" class="help-tip-btn" id="help-btn-workflow-budget" aria-label="查看「金额上限」说明" aria-expanded="false" aria-controls="help-panel-workflow-budget" title="按真实返回的 usage 结算费用，未返回 usage 记为待核对而非 ¥0">?</button></div><div id="help-panel-workflow-budget" class="help-tip-panel" role="note" hidden>金额上限与请求次数上限相互独立。启用后，只要单任务或当日按用量计算费用达到上限，或存在未返回 usage 的“待核对”请求，就会停止新的付费请求；它用于工作台内防超支，不替代服务商账单封顶。</div><p class="field-hint" id="workflow-budget-help">关闭金额上限后，仍记录按用量计算费用与待核对项，不按下列金额阻止执行；未返回用量的请求显示“待核对”，不会伪造成 0 元。余额不足时请充值；请求次数由下面的独立开关控制。</p><div class="form-grid"><label>每项任务上限 / ¥<input id="workflow-task-budget" type="number" min="0" max="1000" step="0.01" required aria-describedby="workflow-budget-help"></label><label>每天上限 / ¥<input id="workflow-daily-budget" type="number" min="0" max="1000" step="0.01" required aria-describedby="workflow-budget-help"></label></div><div class="checkbox-help-row"><label class="workflow-paid"><input id="workflow-enforce-calls" type="checkbox" aria-describedby="workflow-calls-help">启用模型请求次数上限</label><button type="button" class="help-tip-btn" id="help-btn-workflow-calls" aria-label="查看「请求次数上限」说明" aria-expanded="false" aria-controls="help-panel-workflow-calls" title="独立限制单个任务最多向模型发起的请求轮数">?</button></div><div id="help-panel-workflow-calls" class="help-tip-panel" role="note" hidden>请求次数上限与金额上限分开开关，用于防止多轮工具循环失控；部分原生登录账户（如 WorkBuddy/ZCode/Codex/Antigravity）无法返回底层请求次数，启用强制上限时会明确拒绝执行而非放行。</div><label>每项任务最多模型请求次数<input id="workflow-max-calls" type="number" min="1" max="30" required aria-describedby="workflow-calls-help"></label><p class="field-hint" id="workflow-calls-help">金额上限按“按用量计算费用”判断：用接口返回的 usage（输入、缓存命中/未命中、实际输出，含推理输出）与请求发出时的单价结算，达到每任务或每日上限（含相等）后停止后续请求，仍不是供应商账单硬封顶。未返回有效 usage、HTTP 失败或流中断的请求记为“待核对”，金额上限开启时会因费用待核对阻止新付费请求，但不会把预留当作已花金额。最大输出预留只作审计和参考，不因下一次预留过大提前停止。新请求的未知费用需要核对；历史估算不参与当前预算判断。单次正在进行的请求可能跨过上限。费用只统计本工作台，日期按北京时间。</p><p id="workflow-form-error" class="form-error" role="alert"></p></div><div class="dialog-footer"><p id="workflow-save-status" role="status">修改后请点击保存设置才会生效</p><button type="button" class="button secondary close-dialog">取消</button><button type="submit" class="button primary">保存设置</button></div></form></dialog>
 <dialog id="confirm-dialog"><div class="dialog-heading"><h2>删除执行模型</h2><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><p id="confirm-message"></p><p class="field-hint">只移除模型连接配置，保留已记录的任务。</p><div class="dialog-footer"><button class="button secondary close-dialog">取消</button><button class="button danger" id="confirm-delete">删除模型</button></div></dialog>
 <dialog id="goal-dialog">
   <form id="goal-form"><div class="dialog-heading"><div><span class="eyebrow">NEW GOAL</span><h2>新建目标</h2></div><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div>
@@ -191,6 +205,121 @@
       <p id="task-records-confirm-error" class="form-error" role="alert" hidden></p>
     </div>
     <div class="dialog-footer records-footer"><span id="task-records-confirm-expiry" class="subtle"></span><button type="button" class="button secondary close-records-confirm" id="task-records-cancel">取消</button><button type="button" class="button danger" id="task-records-delete">确认永久删除</button></div>
+  </div>
+</dialog>
+<dialog id="guide-dialog" aria-labelledby="guide-dialog-title">
+  <div class="guide-modal">
+    <div class="dialog-heading">
+      <div>
+        <span class="eyebrow">WORKBENCH GUIDE</span>
+        <h2 id="guide-dialog-title">模型工作台使用说明</h2>
+      </div>
+      <button type="button" class="icon-button close-dialog" aria-label="关闭">×</button>
+    </div>
+    <nav class="guide-nav" id="guide-nav" aria-label="使用说明目录">
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-quickstart">30 秒上手</button>
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-map">界面地图</button>
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-review">任务与验收</button>
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-budget">预算与权限</button>
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-dsh">DSH 主脑</button>
+      <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-faq">常见问题</button>
+    </nav>
+    <div class="guide-scroll" id="guide-body">
+      <p id="guide-host-note" class="field-hint guide-host-note">按当前真实行为说明，不自动启动服务或调用模型。</p>
+      <section class="guide-section" id="guide-sec-quickstart" aria-labelledby="guide-h-quickstart">
+        <h3 id="guide-h-quickstart">30 秒上手</h3>
+        <ol class="guide-steps">
+          <li><strong>选择项目</strong>：点击顶部“选择项目”，在系统文件夹选择器里绑定真实的本机项目目录。工作台不会猜测服务目录，任务记录按项目分别保存在 <code>.model-desk</code>。</li>
+          <li><strong>配置执行端 / 模型</strong>：在“执行端”区启用需要的执行端，添加本地自建服务（如 Ollama / LM Studio）或线上 API 模型，或在原生执行端卡片读取已登录账户模型。</li>
+          <li><strong>分派任务</strong>：点击右上角“＋ 分派任务”，写清目标、保留行为与验收条件；可先点击“预览选择 · 不调用模型”核对候选。</li>
+          <li><strong>等待与独立验收</strong>：观察“任务动态”与详情日志。任务结束（<code>completed</code>）后，由主脑或人工检查实际改动与测试证据，再确认验收（<code>accepted</code>）。</li>
+        </ol>
+        <div class="guide-actions">
+          <button type="button" class="button secondary" data-guide-action="select-project">去选择项目</button>
+          <button type="button" class="button secondary" data-guide-action="add-model">去添加模型</button>
+          <button type="button" class="button primary" data-guide-action="new-task">去分派任务</button>
+        </div>
+      </section>
+      <section class="guide-section" id="guide-sec-map" aria-labelledby="guide-h-map">
+        <h3 id="guide-h-map">界面地图</h3>
+        <ul class="guide-list">
+          <li><strong>顶部操作栏</strong>：实时同步状态、外观主题与字号、使用说明、任务记录管理、添加模型，以及主操作“＋ 分派任务”。</li>
+          <li><strong>项目栏</strong>：切换当前绑定项目，并打开该项目的“项目地图”“任务关系”“集成队列”或“＋ 新建目标”。</li>
+          <li><strong>额度 / 余额条</strong>：Codex 视图显示 GPT / Codex 共享额度；DSH 宿主视图（<code>?host=dsh</code>）显示 DSH 登录账户余额快照。</li>
+          <li><strong>协作总开关与预算栏</strong>：控制“多 Agent 协作”总开关（开启后允许自动路由），查看今日按用量计算费用，点击“预算与权限”调整并行上限与限额。</li>
+          <li><strong>执行端区与任务动态</strong>：执行端卡片管理各执行器开关、默认模型与就绪诊断；任务动态按状态筛选列表，点击任一任务查看回复、改动文件、可信观测与执行日志。</li>
+        </ul>
+        <div class="guide-actions">
+          <button type="button" class="button secondary" data-guide-action="focus-models">定位到执行端区</button>
+          <button type="button" class="button secondary" data-guide-action="focus-activity">定位到任务动态</button>
+          <button type="button" class="button secondary" data-guide-action="open-history">去任务记录管理</button>
+        </div>
+      </section>
+      <section class="guide-section" id="guide-sec-review" aria-labelledby="guide-h-review">
+        <h3 id="guide-h-review">任务与验收</h3>
+        <ul class="guide-list">
+          <li><strong>completed ≠ accepted（执行完成不等于验收通过）</strong>：执行端报告 <code>completed</code> 只代表执行器结束运行，必须经过独立核对实际代码改动与测试结果后才算验收通过（<code>accepted</code> / <code>final_accepted</code>）。</li>
+          <li><strong>自动路由预览不调用模型</strong>：分派表单里的“预览选择 · 不调用模型”只按本地规则和当前状态做候选判断，不发起任何模型请求。</li>
+          <li><strong>任务类型与文件约束</strong>：<code>chat</code>（咨询/分析）保持只读；<code>edit</code>（修改项目文件）默认由原生 Agent 在权限内自主执行，也可切换为“仅允许修改指定文件”并逐行填写预期交付文件。</li>
+          <li><strong>工作区隔离与串行边界</strong>：编辑任务的工作区隔离要求项目是 Git 仓库根目录且能解析 <code>HEAD</code> 基线，否则保持串行、绝不自动 <code>git init</code>；独立 worktree 也不隔离端口、数据库等外部资源。</li>
+          <li><strong>待恢复（<code>recovery_pending</code>）不自动重发</strong>：面板重启或异常中断的任务会保留原记录与进度，核对影响后再手动确认恢复；已有任务和续接始终保留原模型与原执行 Agent。</li>
+        </ul>
+        <div class="guide-actions">
+          <button type="button" class="button primary" data-guide-action="new-task">去分派任务</button>
+          <button type="button" class="button secondary" data-guide-action="new-goal">去新建目标</button>
+        </div>
+      </section>
+      <section class="guide-section" id="guide-sec-budget" aria-labelledby="guide-h-budget">
+        <h3 id="guide-h-budget">预算与权限</h3>
+        <ul class="guide-list">
+          <li><strong>协作开关与付费授权互相独立</strong>：关闭“多 Agent 协作”时主脑按宿主默认方式工作，但面板手动分派仍可使用；使用线上付费模型必须在“预算与权限”中显式勾选“允许工作台任务使用付费模型”。</li>
+          <li><strong>金额上限与请求次数上限分开控制</strong>：金额按接口真实返回的 usage 与请求时单价结算，未返回 usage 的请求记为“待核对”而不会伪造成 ¥0.00；开启金额上限时“待核对”会暂停新付费请求。</li>
+          <li><strong>执行端开关与范围共同生效</strong>：禁用某执行端只阻止新任务，不影响运行中任务；兼容的“全局执行模型范围”仍与卡片开关同时生效。</li>
+          <li><strong>执行 Agent 优先级</strong>：新任务按 <code>本次显式指定 &gt; 模型默认 Agent &gt; 全局回退</code> 解析。“各执行 Agent 参数设置”只改运行预设，不决定谁执行。</li>
+          <li><strong>访问权限</strong>：在执行端卡片“参数设置 → 模型与连接”中按执行端设置“项目范围”或“完全访问”；工作台记录保护始终保留。</li>
+        </ul>
+        <div class="guide-actions">
+          <button type="button" class="button secondary" data-guide-action="open-workflow">去设置预算与权限</button>
+          <button type="button" class="button secondary" data-guide-action="focus-workflow">定位到协作总开关</button>
+        </div>
+      </section>
+      <section class="guide-section" id="guide-sec-dsh" aria-labelledby="guide-h-dsh">
+        <h3 id="guide-h-dsh">DSH 主脑</h3>
+        <ul class="guide-list">
+          <li><strong>右侧栏入口前提</strong>：在 DSH 原生聊天里打开右侧“模型工作台”，需要先安装配套的 DSH 主脑插件且工作台服务已运行；插件不会自动在后台静默启动服务。</li>
+          <li><strong>DSH 余额与 API 余额分开看</strong>：从 DSH 入口打开（<code>?host=dsh</code>）时，顶部余额条展示的是 DSH 官方登录账户余额的最近公开快照（约每 2 分钟同步），不是工作台里配置的 DeepSeek API Key 余额，也不等于 Codex 额度。</li>
+          <li><strong>项目绑定与权限隔离</strong>：在项目所属聊天中打开入口后先核对“当前项目”；未选项目时不会借用安装目录。同项目新聊天可只读历史，原会话的验收/整改权限不自动转移。</li>
+          <li><strong>等待与唤醒边界</strong>：原聊天保持打开且空闲时，任务完成后自动回来验收；关闭宿主、重启、休眠或跨工作区不保证自动唤醒。</li>
+        </ul>
+        <div class="guide-actions">
+          <button type="button" class="button secondary" data-guide-action="focus-usage">定位到额度 / 余额条</button>
+          <button type="button" class="button secondary" data-guide-action="select-project">去核对当前项目</button>
+        </div>
+      </section>
+      <section class="guide-section" id="guide-sec-faq" aria-labelledby="guide-h-faq">
+        <h3 id="guide-h-faq">常见问题</h3>
+        <dl class="guide-faq">
+          <dt>点“分派任务”提示先选择项目或无可用模型怎么办？</dt>
+          <dd>先在顶部“选择项目”绑定真实本机目录，再确认至少有一个执行端已启用且其下存在已启用的模型（并位于当前允许的模型范围内）。</dd>
+          <dt>为什么任务列表显示“执行完成”，还是不算最终结束？</dt>
+          <dd>因为 <code>completed ≠ accepted</code>：执行完成只表示执行器结束，只有独立验收通过后才会出现“已验收”标识。</dd>
+          <dt>为什么调高并发上限后，任务还是在排队？</dt>
+          <dd>同一模型、同一账户/后端通道仍互斥；且项目不是 Git 仓库根目录或任务未启用工作区隔离时，写任务会保持串行以避免文件冲突。</dd>
+          <dt>为什么“任务记录管理”打不开，或部分记录勾选不了？</dt>
+          <dd>任务记录管理只按单个绑定项目操作（未选项目或全部项目视图不可用）；运行中或被进行中目标/已验收阶段保护的记录不可删除，删除必须先预览清单再二次确认。</dd>
+          <dt>关掉了页面上的新手三步引导条，怎么再打开？</dt>
+          <dd>随时点击右上角“使用说明”，再点击下方“重新显示新手引导条”即可恢复。</dd>
+        </dl>
+        <div class="guide-actions">
+          <button type="button" class="button secondary" data-guide-action="open-first-endpoint">查看执行端就绪诊断</button>
+          <button type="button" class="button secondary" data-guide-action="restore-onboarding">恢复新手引导条</button>
+        </div>
+      </section>
+    </div>
+    <div class="dialog-footer guide-footer">
+      <button type="button" class="button secondary" id="guide-restore-onboarding" data-guide-action="restore-onboarding">重新显示新手引导条</button>
+      <button type="button" class="button primary close-dialog">我知道了</button>
+    </div>
   </div>
 </dialog>
 <div id="toast" role="status" class="toast" hidden></div>

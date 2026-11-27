@@ -123,7 +123,9 @@ function renderEndpointCards(){
   $('default-name').textContent=defaultModel?.name||'尚未选择';
   const summary=$('endpoint-summary');
   if(summary){summary.textContent=`已启用 ${rows.filter(e=>e.enabled).length} / ${rows.length} 个执行端 · 禁用仅阻止新任务，运行中任务继续`;summary.classList.toggle('form-error',!data.readable);if(!data.readable)summary.textContent=data.error;}
-  setMarkup($('models'),rows.map(endpoint=>{
+  const hasConfiguredEndpoint=rows.some(e=>e.enabled&&(e.models||[]).some(m=>m.enabled));
+  const endpointEmptyHint=rows.length&&!hasConfiguredEndpoint?'<div class="empty empty-compact" data-empty-state="endpoints-unconfigured"><strong>还没有已启用的可用模型</strong><p>请打开上方任一执行端卡片的“参数设置”配置模型，或直接添加本地 / 线上 API 模型。</p><div class="empty-actions"><button type="button" class="button primary" data-empty-action="add-model">＋ 添加执行模型</button><button type="button" class="button secondary" data-empty-action="open-guide" data-guide-section="guide-sec-quickstart">查看配置说明</button></div></div>':'';
+  setMarkup($('models'),(rows.length?rows.map(endpoint=>{
     const native=nativeAccounts.includes(endpoint.id),model=endpoint.model,group=endpoint.models||[];
     const runtime=endpoint.runtime||{},jobs=(state.tasks||[]).filter(t=>t.engine===endpoint.id&&['running','queued'].includes(t.status));
     let status=!endpoint.enabled?badge('cancelled','已禁用'):!endpoint.ready?badge('unknown','执行器未就绪'):!group.some(m=>m.enabled)?badge('unknown','未配置可用模型'):badge('online','执行器就绪');
@@ -144,7 +146,8 @@ function renderEndpointCards(){
       ${jobs.length?`<p class="field-hint">${jobs.length} 个本项目活动任务 · 当前诊断不改变任务状态</p>`:''}
       <button type="button" class="button secondary endpoint-expand" data-endpoint-expand="${endpoint.id}" aria-haspopup="dialog" aria-controls="endpoint-dialog" aria-expanded="${activeEndpoint===endpoint.id}">参数设置<span aria-hidden="true">↗</span></button>
       </article>`;
-  }).join('')+(data.unassigned_models?.length?`<section class="endpoint-unassigned"><h3>需修正归属的模型</h3><p class="field-hint">无效的默认 Agent 不会被自动归到其他执行端。</p>${data.unassigned_models.map(m=>`<div>${escapeText(m.name)} ${endpointModelAction(m,'edit','修正配置')}</div>`).join('')}</section>`:''));
+  }).join('')+endpointEmptyHint:renderModelsEmptyState())+(data.unassigned_models?.length?`<section class="endpoint-unassigned"><h3>需修正归属的模型</h3><p class="field-hint">无效的默认 Agent 不会被自动归到其他执行端。</p>${data.unassigned_models.map(m=>`<div>${escapeText(m.name)} ${endpointModelAction(m,'edit','修正配置')}</div>`).join('')}</section>`:''));
+  renderOnboarding();
 }
 
 function endpointConnections(endpoint){
@@ -188,7 +191,7 @@ function openEndpointDialog(id){
   $('endpoint-preset-state').textContent=row.preset?'当前使用执行端统一预设。':'尚未保存统一预设，当前沿用各模型的原预设；保存后统一应用下列值。';
   $('endpoint-preset-error').textContent='';
   setEndpointTab('preset');renderEndpointDialog();
-  if(!$('endpoint-dialog').open)$('endpoint-dialog').showModal();
+  if(!$('endpoint-dialog').open)showDialogModal($('endpoint-dialog'));
   syncEndpointSelection();
 }
 function syncEndpointSelection(){
@@ -347,6 +350,23 @@ try{const saved=JSON.parse(localStorage.getItem('model-desk.recent-projects'));i
 // Real local storage state for the bound project. It is read from /api/db/space, never guessed.
 let projectStorage=null, projectStorageProject=null, projectStorageError='', legacyStorage=null;
 let projectPathPinned=false, projectCatalogAt=0;
+const dialogOpenerMap=new WeakMap();
+const dialogSkipFocusRestore=new WeakSet();
+const trackedDialogIds=[
+  'endpoint-dialog','model-dialog','agent-settings-dialog','task-dialog',
+  'workflow-dialog','confirm-dialog','goal-dialog','stage-dialog',
+  'action-dialog','task-records-dialog','task-records-confirm-dialog','guide-dialog',
+];
+const onboardingDismissedKey='model-desk.onboarding-dismissed';
+const onboardingSeenKey='model-desk.onboarding-seen';
+let onboardingDismissed=false;
+let onboardingFirstVisit=false;
+let onboardingForceVisible=false;
+try{
+  onboardingDismissed=localStorage.getItem(onboardingDismissedKey)==='1';
+  onboardingFirstVisit=!localStorage.getItem(onboardingSeenKey);
+  if(onboardingFirstVisit)localStorage.setItem(onboardingSeenKey,'1');
+}catch{}
 function savePanelBinding(){
   if(!window.modelDeskHost){
     try{sessionStorage.setItem('model-desk.panel-view',JSON.stringify(projectView));
@@ -477,13 +497,53 @@ async function refreshProjectStorage(){
 }
 // Honest empty state: an uninitialized project is not a lost record, and an unbound panel never guesses a directory.
 function projectEmptyState(){
-  if(projectView.mode==='unbound')return {title:'尚未选择项目',body:'点击“选择项目”，在系统文件夹选择器里选择真实的本机项目目录；不会猜测服务安装目录。'};
-  if(projectView.mode==='all')return {title:'显式全部项目视图',body:'这是由 URL 或宿主显式打开的全部项目视图；日常按单个项目使用，记录管理仍需要具体项目。'};
-  if(projectStorageError)return {title:'项目存储状态暂时不可读',body:`${projectStorageError}；这不代表记录被删除，可稍后刷新或检查目录权限。`};
-  if(!projectStorage)return {title:'正在读取项目记录…',body:'空项目只查看不写入 .model-desk；读取完成后会显示真实的初始化状态。'};
-  if(projectStorage.initialized===false||projectStorage.exists===false)return {title:'该项目尚未初始化记录',body:'首次创建任务或目标时才会创建 .model-desk；这里没有条目不代表记录丢失。'};
-  if(projectStorage.writable===false)return {title:'项目记录目录不可写',body:projectStorage.reason||'请检查目录权限后重试。'};
-  return {title:taskFilter==='all'?'准备好分派第一个任务':'这个筛选下暂无任务',body:'任务、进度和执行结果会显示在这里。'};
+  if(projectView.mode==='unbound')return {
+    title:'尚未选择项目',
+    body:'点击“选择项目”，在系统文件夹选择器里选择真实的本机项目目录；不会猜测服务安装目录。',
+    actions:[{action:'select-project',label:'选择项目',primary:true},{action:'open-guide',label:'查看使用说明'}]
+  };
+  if(projectView.mode==='all')return {
+    title:'显式全部项目视图',
+    body:'这是由 URL 或宿主显式打开的全部项目视图；日常按单个项目使用，记录管理仍需要具体项目。',
+    actions:[{action:'select-project',label:'选择具体项目',primary:true},{action:'new-task',label:'分派任务'}]
+  };
+  if(projectStorageError)return {
+    title:'项目存储状态暂时不可读',
+    body:`${projectStorageError}；这不代表记录被删除，可稍后刷新或检查目录权限。`,
+    actions:[{action:'refresh',label:'重新读取',primary:true},{action:'select-project',label:'切换其他项目'}]
+  };
+  if(!projectStorage)return {
+    title:'正在读取项目记录…',
+    body:'空项目只查看不写入 .model-desk；读取完成后会显示真实的初始化状态。',
+    actions:[]
+  };
+  if(projectStorage.initialized===false||projectStorage.exists===false)return {
+    title:'该项目尚未初始化记录',
+    body:'首次创建任务或目标时才会创建 .model-desk；这里没有条目不代表记录丢失。',
+    actions:hasEnabledExecutionModel()
+      ?[{action:'new-task',label:'分派第一个任务',primary:true},{action:'new-goal',label:'新建目标'}]
+      :[{action:'add-model',label:'添加执行模型',primary:true},{action:'open-guide',label:'查看使用说明',section:'guide-sec-quickstart'}]
+  };
+  if(projectStorage.writable===false)return {
+    title:'项目记录目录不可写',
+    body:projectStorage.reason||'请检查目录权限后重试。',
+    actions:[{action:'select-project',label:'切换其他项目',primary:true},{action:'refresh',label:'重新检查'}]
+  };
+  if(taskFilter!=='all'&&(state.tasks||[]).length)return {
+    title:'这个筛选下暂无任务',
+    body:'当前项目还有其他状态的任务，可切回“全部”查看，或继续分派新任务。',
+    actions:[{action:'reset-filter',label:'查看全部任务',primary:true},{action:'new-task',label:'分派新任务'}]
+  };
+  if(!hasEnabledExecutionModel())return {
+    title:'先配置一个执行模型',
+    body:'添加本地自建服务或线上 API 模型后，即可自动路由或手动分派任务。',
+    actions:[{action:'add-model',label:'添加执行模型',primary:true},{action:'open-guide',label:'查看使用说明',section:'guide-sec-quickstart'}]
+  };
+  return {
+    title:taskFilter==='all'?'准备好分派第一个任务':'这个筛选下暂无任务',
+    body:'任务、执行进度和独立验收结果会显示在这里；执行完成不等于验收通过。',
+    actions:[{action:'new-task',label:'分派第一个任务',primary:true},{action:'new-goal',label:'新建目标'}]
+  };
 }
 function viewHeader(view=projectView){return btoa(unescape(encodeURIComponent(JSON.stringify(view)))).replace(/\+/g,'-').replace(/\//g,'_');}
 function renderProjectView(){
@@ -513,6 +573,7 @@ function renderProjectView(){
   const menu=$('project-view-menu');
   if(!menu||menu.hidden)renderProjectMenu();
   renderProjectStorage();
+  renderOnboarding();
 }
 function changeProjectView(view){
   if(JSON.stringify(view)===JSON.stringify(projectView))return;
@@ -803,7 +864,8 @@ function renderModels() {
       <div class="model-info"><div class="model-metadata"><div class="model-code">${escapeText(model.model)}</div><div class="model-endpoint" title="${escapeText(model.api_base)}">${escapeText(hostname)}</div><div class="model-thinking" title="${escapeText(thinking.note)}">思考：${escapeText(thinking.label)}</div><div class="model-agent" title="新任务默认执行 Agent：本次显式指定 &gt; 模型默认 &gt; 全局默认">默认 Agent：${escapeText(modelAgentLabel(model))}</div></div>${renderBilling(model)}</div>
       <div class="model-status">${connection}<span class="subtle">${jobCount?`全局 ${jobCount} 个任务`:check?.ok?`${(check.latency_ms/1000).toFixed(1)}s 测试响应`:'暂无任务'}</span></div>
       <div class="model-actions"><button data-model-action="test" data-id="${escapeText(model.id)}" ${testingModels.has(model.id)?'disabled':''}>${testingModels.has(model.id)?'测试中…':'测试连接'}</button><button data-model-action="edit" data-id="${escapeText(model.id)}">编辑</button>${model.id!==state.default_model&&model.enabled?`<button class="set-default" data-model-action="default" data-id="${escapeText(model.id)}">设为默认</button>`:''}<button class="remove" data-model-action="delete" data-id="${escapeText(model.id)}">删除</button></div></article>`;
-  }).join('') : '<div class="empty"><strong>还没有执行模型</strong><p>添加一个本地服务或线上模型。</p></div>');
+  }).join('') : renderModelsEmptyState());
+  renderOnboarding();
 }
 
 function renderExecutionActivity(){
@@ -1185,7 +1247,7 @@ function openAction(config){
   $('action-reason-field').hidden=!config.field;
   $('action-reason').required=!!config.required;
   $('action-error').textContent='';
-  $('action-dialog').showModal();
+  showDialogModal($('action-dialog'));
 }
 function openStage(goalId,goalName){
   stageGoal=goalId;
@@ -1193,7 +1255,7 @@ function openStage(goalId,goalName){
   $('stage-goal').value=goalId;
   $('stage-goal-name').textContent=goalName||goalId;
   $('stage-error').textContent='';
-  $('stage-dialog').showModal();
+  showDialogModal($('stage-dialog'));
 }
 function updateTaskOutputHint(){
   const automatic=$('task-route').value==='auto';
@@ -1250,6 +1312,21 @@ function completionWaitText(task, nowMs=Date.now()) {
   if(wait.phase==='needs_attention')return '需要处理 · 请检查原任务';
   return '正在等待执行模型完成';
 }
+function renderTaskListStatusBadge(task) {
+  const status = taskDisplayStatus(task);
+  const accepted = taskAccepted(task) && status === 'completed';
+  const summaryBadge = taskProgressBadge(task, '');
+  if (summaryBadge) return summaryBadge;
+  const mainBadge = accepted
+    ? badge('completed accepted', task.review ? '✓ 已完成' : '✓ 已完成 · 已验收')
+    : status === 'completed'
+    ? badge('completed-unverified', task.review ? '执行完成' : '执行完成 · 待验收')
+    : badge(status);
+  const reviewBadge = task.review
+    ? badge(reviewStatusClass(task.review.state) + (['accepted','final_accepted'].includes(task.review.state) ? ' accepted' : ''), task.review.label)
+    : '';
+  return mainBadge + reviewBadge;
+}
 function renderTasks() {
   $('stat-running').textContent=state.tasks.filter(t=>t.status==='running').length;
   $('stat-queued').textContent=state.tasks.filter(t=>['queued','recovery_pending'].includes(taskDisplayStatus(t))).length;
@@ -1259,13 +1336,23 @@ function renderTasks() {
   setMarkup($('task-list'),tasks.length ? tasks.map(task=>`<button class="task-row ${escapeText(taskDisplayStatus(task))} ${selectedTask===task.id?'selected':''}" data-task-id="${escapeText(task.id)}">
     <span class="task-icon" aria-hidden="true">${taskSummary(task)?({success:'✓',warning:'◷',danger:'!',accent:'↗',neutral:'·'})[taskSummary(task).tone]||'·':({completed:'✓',running:'↗',queued:'◷',failed:'!',cancelled:'−',recovery_pending:'◷'})[taskDisplayStatus(task)]||'·'}</span>
     <div><div class="task-title">${escapeText(task.title)}</div><div class="task-meta"><span>${escapeText(task.model_name||task.model)}</span><span>·</span><span>${task.source==='codex'?'Codex 分派':task.source==='brain'?'主脑分派':task.source==='panel'?'手动分派':'命令行'}</span><span>·</span><span>${escapeText(taskDisplayPhase(task))}</span>${task.completion_wait?`<span>· ${escapeText(completionWaitText(task))}</span>`:''}</div></div>
-    <span class="task-right">${taskProgressBadge(task,badge(taskDisplayStatus(task),taskAccepted(task)&&taskDisplayStatus(task)==='completed'?'已完成':undefined))}${!taskSummary(task)&&task.review?badge(reviewStatusClass(task.review.state),task.review.label):''}<small>${escapeText(duration(task))}</small></span></button>`).join('') : (()=>{const empty=projectEmptyState();return `<div class="empty"><div class="empty-symbol">✧</div><strong>${escapeText(empty.title)}</strong><p>${escapeText(empty.body)}</p></div>`;})());
+    <span class="task-right">${renderTaskListStatusBadge(task)}<small>${escapeText(duration(task))}</small></span></button>`).join('') : (()=>{const empty=projectEmptyState();const actions=(empty.actions||[]).length?`<div class="empty-actions">${empty.actions.map(item=>`<button type="button" class="button ${item.primary?'primary':'secondary'}" data-empty-action="${escapeText(item.action)}"${item.section?` data-guide-section="${escapeText(item.section)}"`:''}>${escapeText(item.label)}</button>`).join('')}</div>`:'';return `<div class="empty empty-actionable"><div class="empty-symbol" aria-hidden="true">✧</div><strong>${escapeText(empty.title)}</strong><p>${escapeText(empty.body)}</p>${actions}</div>`;})());
   $('task-list').scrollTop=scroll;
+  renderOnboarding();
 }
 function renderDetail() {
   const task=state.tasks.find(t=>t.id===selectedTask);
   const oldScroll=$('detail-content')?.scrollTop || 0;
-  if (!task) { setMarkup($('task-detail'),'<div class="empty"><strong>任务详情</strong><p>选择一个任务，查看回复、文件改动和执行日志。</p></div>'); return; }
+  if (!task) {
+    const noTasks=!(state.tasks&&state.tasks.length);
+    const cta=noTasks
+      ?(projectView.mode==='unbound'
+        ?'<div class="empty-actions"><button type="button" class="button secondary" data-empty-action="select-project">选择项目</button><button type="button" class="button secondary" data-empty-action="open-guide">查看使用说明</button></div>'
+        :'<div class="empty-actions"><button type="button" class="button secondary" data-empty-action="new-task">分派任务</button><button type="button" class="button secondary" data-empty-action="open-guide" data-guide-section="guide-sec-review">了解验收规则</button></div>')
+      :'';
+    setMarkup($('task-detail'),`<div class="empty empty-actionable"><strong>任务详情</strong><p>${noTasks?'分派任务后，这里会展示模型回复、文件改动、可信观测与独立验收结论。':'选择一个任务，查看回复、文件改动和执行日志。'}</p>${cta}</div>`);
+    return;
+  }
   const active=['queued','running'].includes(task.status);
   const independentlyAccepted=taskAccepted(task)&&taskDisplayStatus(task)==='completed';
   const pendingRecovery=task.status==='recovery_pending'&&!independentlyAccepted;
@@ -1410,7 +1497,7 @@ function openModel(id=null, endpoint=null) {
   $('key-hint').textContent=model?.api_key_set?'已有密钥。留空保持原密钥；输入新值可替换。':'';$('clear-key-label').hidden=!model?.api_key_set;
   if(endpoint&&!model){$('model-default-agent').value=endpoint;}
   modelSavedConnectionDraft=modelConnectionDraft(modelBody());
-  $('model-dialog').showModal();
+  showDialogModal($('model-dialog'));
 }
 function modelBody() {
   const id=$('model-id').value;
@@ -1525,7 +1612,7 @@ function openTask(parent=null) {
   }
   for(const id of ['task-model','task-kind','task-engine','task-project','task-files','task-request-output'])$(id).disabled=!!parent;
   $('task-session-hint').textContent=parent?.engine==='zcode'?'使用带交接的新 ZCode 会话，保留原模型、思考强度、项目、权限与文件范围；不直接复用原生旧会话。':parent?`继续同一 ${engineNames[parent.engine]||parent.engine} 会话，保留原任务 Agent/模型/项目；任务结束后可以继续追问。`:'默认按所选模型的默认 Agent 新建独立会话；任务结束后可以继续追问。';
-  routeFields();updateTaskOutputHint();$('task-dialog').showModal();
+  routeFields();updateTaskOutputHint();showDialogModal($('task-dialog'));
 }
 $('add-model').onclick=()=>openModel();$('add-model-small').onclick=()=>openModel();$('new-task').onclick=()=>openTask();
 if($('task-write-scope'))$('task-write-scope').onchange=()=>taskFields();
@@ -1560,7 +1647,7 @@ $('agent-settings-open').onclick=()=>{
   $('agent-settings-agent').value=entryAgent&&registeredAgents()[entryAgent]?entryAgent:defaultAgent();
   $('agent-settings-model').replaceChildren(...models.map(model=>new Option(model.name,model.id)));
   $('agent-settings-model').value=modelId;
-  renderAgentSettings();$('agent-settings-dialog').showModal();
+  renderAgentSettings();showDialogModal($('agent-settings-dialog'));
 };
 $('agent-settings-agent').onchange=renderAgentSettings;
 $('agent-settings-model').onchange=renderAgentSettings;
@@ -1660,10 +1747,13 @@ $('discover-models').onclick=async()=>{const button=$('discover-models');button.
   const data=await api('/api/discover',{...modelBody(),id:$('model-id').value});$('discovered-models').innerHTML=data.models.map(model=>`<option value="${escapeText(model)}"></option>`).join('');
   if(data.models.length===1)$('model-code').value=data.models[0];toast(data.models.length?`读取到 ${data.models.length} 个模型，请选择模型 ID`:'接口没有返回列表，请手动填写模型 ID');
 }catch(error){$('model-error').textContent=error.message;}finally{button.disabled=false;button.textContent='读取列表';}};
-async function handleModelAction(event){const button=event.target.closest('[data-model-action]');if(!button)return;const id=button.dataset.id;const action=button.dataset.modelAction;
+async function handleModelAction(event){
+  const emptyButton=event.target?.closest?.('[data-empty-action]');
+  if(emptyButton?.dataset?.emptyAction){handleEmptyAction(emptyButton);return;}
+  const button=event.target?.closest?.('[data-model-action]');if(!button?.dataset?.modelAction)return;const id=button.dataset.id;const action=button.dataset.modelAction;
   if(action==='details'){if(expandedBillingModels.has(id))expandedBillingModels.delete(id);else expandedBillingModels.add(id);renderModels();return;}
   if(action==='edit'){openModel(id,button.closest('[data-endpoint-id]')?.dataset.endpointId);return;}
-  if(action==='delete'){pendingDelete=id;$('confirm-message').textContent=`确定移除「${state.models.find(m=>m.id===id)?.name}」？`;$('confirm-dialog').showModal();return;}
+  if(action==='delete'){pendingDelete=id;$('confirm-message').textContent=`确定移除「${state.models.find(m=>m.id===id)?.name}」？`;showDialogModal($('confirm-dialog'),button);return;}
   if(action==='balance'){
     try{refreshingBalances.add(id);renderModels();await api(`/api/models/${encodeURIComponent(id)}/balance`,{});toast('正在同步余额');}
     catch(error){toast(error.message,true);}finally{refreshingBalances.delete(id);await refresh();}return;
@@ -1677,11 +1767,19 @@ $('task-form').onsubmit=async event=>{event.preventDefault();const button=event.
   const task=await api('/api/tasks',taskBody());
   selectedTask=task.id;detailTab='result';$('task-dialog').close();taskFilter='all';document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b.dataset.filter==='all'));toast('任务已分派');await refresh();
 }catch(error){$('task-error').textContent=error.message;}finally{button.disabled=false;}};
-$('task-list').onclick=event=>{const row=event.target.closest('[data-task-id]');if(!row)return;selectedTask=row.dataset.taskId;detailTab='result';renderTasks();renderDetail();};
-$('task-detail').addEventListener('click',event=>{const button=event.target.closest('[data-integration-open]');if(button)integrationQueueUI?.open({name:button.dataset.integrationOpen});});
+$('task-list').onclick=event=>{
+  const emptyBtn=event.target?.closest?.('[data-empty-action]');
+  if(emptyBtn?.dataset?.emptyAction){handleEmptyAction(emptyBtn);return;}
+  const row=event.target?.closest?.('[data-task-id]');if(!row?.dataset?.taskId)return;selectedTask=row.dataset.taskId;detailTab='result';renderTasks();renderDetail();
+};
+$('task-detail').addEventListener('click',event=>{
+  const emptyBtn=event.target?.closest?.('[data-empty-action]');
+  if(emptyBtn?.dataset?.emptyAction){handleEmptyAction(emptyBtn);return;}
+  const button=event.target?.closest?.('[data-integration-open]');if(button?.dataset?.integrationOpen)integrationQueueUI?.open({name:button.dataset.integrationOpen});
+});
 $('task-detail').onclick=async event=>{const tab=event.target.closest('[data-tab]');if(tab){detailTab=tab.dataset.tab;renderDetail();return;}if(event.target.closest('#continue-task')){openTask(state.tasks.find(t=>t.id===selectedTask));return;}if(event.target.closest('#recover-task')){const id=selectedTask;const task=state.tasks.find(t=>t.id===id);const reason=task?.recovery?.reason||'面板重启时任务未完成';if(!window.confirm(`恢复执行同一个任务记录？\n\n原因：${reason}\n\n不会自动重发，也不会创建新记录；执行完成情况与工具副作用未知，请自行核对改动。\n\n确认恢复？`))return;try{await api(`/api/tasks/${encodeURIComponent(id)}/recover`,{confirm:true});toast('已按原任务记录重新排队；未创建新记录。');await refresh();}catch(error){toast(error.message,true);}return;}if(event.target.closest('#stop-task')){try{await api(`/api/tasks/${encodeURIComponent(selectedTask)}/cancel`,{});toast('已停止。线上服务是否继续计算取决于服务端的取消机制。');await refresh();}catch(error){toast(error.message,true);}}};
 $('workflow-toggle').onchange=async()=>{const button=$('workflow-toggle');const enabled=button.checked;button.disabled=true;try{await api('/api/workflow',{enabled});toast(enabled?'协作已开启，后续任务使用自动路由':'协作已关闭，运行中的任务继续执行');}catch(error){toast(error.message,true);}finally{button.disabled=false;await refresh();}};
-$('workflow-settings').onclick=()=>{const w=state.workflow;$('workflow-scope').value=scopeValue();$('workflow-scope-hint').textContent=scopeHintText();$('workflow-paid').checked=!!w.paid_allowed;$('workflow-enforce-budget').checked=w.enforce_paid_budget!==false;$('workflow-enforce-calls').checked=w.enforce_model_call_limit!==false;updateBudgetInputs();$('workflow-task-budget').value=w.task_budget_cny;$('workflow-daily-budget').value=w.daily_budget_cny;$('workflow-max-calls').value=w.max_model_calls;$('workflow-max-parallel').value=String(w.max_parallel_tasks||1);$('workflow-form-error').textContent='';workflowSavedDraft=JSON.stringify(workflowDraft());workflowDirtyHint();$('workflow-dialog').showModal();};
+$('workflow-settings').onclick=()=>{const w=state.workflow;$('workflow-scope').value=scopeValue();$('workflow-scope-hint').textContent=scopeHintText();$('workflow-paid').checked=!!w.paid_allowed;$('workflow-enforce-budget').checked=w.enforce_paid_budget!==false;$('workflow-enforce-calls').checked=w.enforce_model_call_limit!==false;updateBudgetInputs();$('workflow-task-budget').value=w.task_budget_cny;$('workflow-daily-budget').value=w.daily_budget_cny;$('workflow-max-calls').value=w.max_model_calls;$('workflow-max-parallel').value=String(w.max_parallel_tasks||1);$('workflow-form-error').textContent='';workflowSavedDraft=JSON.stringify(workflowDraft());workflowDirtyHint();showDialogModal($('workflow-dialog'),$('workflow-settings'));};
 let workflowSavedDraft='';
 $('task-detail').addEventListener('click',async event=>{
   const button=event.target.closest('#finalize-task');if(!button)return;
@@ -1698,7 +1796,7 @@ $('workflow-form').addEventListener('input',workflowDirtyHint);
 $('workflow-scope').onchange=()=>{$('workflow-scope-hint').textContent=scopeHintText($('workflow-scope').value);workflowDirtyHint();};
 $('workflow-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/api/workflow',{model_scope:$('workflow-scope').value,paid_allowed:$('workflow-paid').checked,enforce_paid_budget:$('workflow-enforce-budget').checked,enforce_model_call_limit:$('workflow-enforce-calls').checked,task_budget_cny:Number($('workflow-task-budget').value),daily_budget_cny:Number($('workflow-daily-budget').value),max_model_calls:Number($('workflow-max-calls').value),max_parallel_tasks:Number($('workflow-max-parallel').value)});$('workflow-dialog').close();toast('执行模型范围与预算限制已保存；执行中的任务不受影响，排队任务在启动前按新范围检查');await refresh();}catch(error){$('workflow-form-error').textContent=error.message;}finally{button.disabled=false;}};
 $('task-model').onchange=()=>{updateTaskOutputHint();updateTaskAgentHint();};
-$('new-goal').onclick=()=>{if(projectView.mode==='unbound'){toast('请先选择项目目录',true);return;}$('goal-form').reset();$('goal-project').value=projectView.mode==='project'?projectView.project:'';$('goal-error').textContent='';$('goal-dialog').showModal();};
+$('new-goal').onclick=()=>{if(projectView.mode==='unbound'){toast('请先选择项目目录',true);return;}$('goal-form').reset();$('goal-project').value=projectView.mode==='project'?projectView.project:'';$('goal-error').textContent='';showDialogModal($('goal-dialog'),$('new-goal'));};
 $('goal-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('goal-error').textContent='';try{await api('/api/goals',{title:$('goal-title').value.trim(),objective:$('goal-objective').value.trim(),project:$('goal-project').value.trim()});$('goal-dialog').close();toast('目标已创建');await refresh();}catch(error){$('goal-error').textContent=error.message;}finally{button.disabled=false;}};
 $('stage-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('stage-error').textContent='';try{
   const split=value=>value.split(/[,，、;；\s]+/).map(item=>item.trim()).filter(Boolean);
@@ -1950,7 +2048,7 @@ async function requestHistoryPreview(){
     if(!data.token||!Array.isArray(data.tasks)||!data.tasks.length){setRecordsError('预览未返回有效清单，未删除任何记录');clearHistoryToken();return;}
     historyPreview=data;historyToken=String(data.token);historyExpiresAt=Date.now()+Math.max(0,Number(data.expires_in)||0)*1000;
     renderHistoryConfirm(data,project);
-    $('task-records-confirm-dialog').showModal();
+    showDialogModal($('task-records-confirm-dialog'),$('task-records-preview'));
   }catch(error){
     if(error.stale||epoch!==viewEpoch)return;
     setRecordsError(error.message||'预览失败，未删除任何记录');clearHistoryToken();
@@ -2027,7 +2125,7 @@ function openTaskHistory(){
   document.querySelectorAll('[data-record-status]').forEach(b=>b.classList.toggle('active',b.dataset.recordStatus==='all'));
   const goalsPanel=$('records-goals');if(goalsPanel&&'open' in goalsPanel)goalsPanel.open=false;
   renderTaskRecords();
-  $('task-records-dialog').showModal();
+  showDialogModal($('task-records-dialog'),$('task-history-open'));
   loadTaskRecords();
   loadRecordsGoals();
   loadRecordsStorage();
@@ -2084,3 +2182,324 @@ document.querySelectorAll('.close-records-dialog,.close-records-confirm').forEac
 // Escape / programmatic close also drops the pending confirmation, so an old token can never be reused.
 $('task-records-confirm-dialog').addEventListener('close',()=>{clearHistoryToken();updateHistorySelectionUI();});
 $('task-records-dialog').addEventListener('close',()=>resetHistoryManagement());
+
+// ---------- dialog focus restore, inline help tips, onboarding banner & workbench guide ----------
+function showDialogModal(dialog,opener=null){
+  if(!dialog)return;
+  const source=opener||(typeof document!=='undefined'?document.activeElement:null);
+  if(source&&typeof source.focus==='function'&&source!==document.body&&source!==document.documentElement){
+    dialogOpenerMap.set(dialog,source);
+  }
+  dialogSkipFocusRestore.delete(dialog);
+  if(!dialog.open&&typeof dialog.showModal==='function')dialog.showModal();
+}
+function closeDialogSilently(dialog){
+  if(!dialog)return;
+  dialogSkipFocusRestore.add(dialog);
+  if(dialog.open&&typeof dialog.close==='function')dialog.close();
+}
+function toggleHelpTip(button,force){
+  if(!button)return;
+  const panelId=button.getAttribute?.('aria-controls');
+  const panel=panelId?$(panelId):null;
+  if(!panel)return;
+  const nextOpen=force===undefined?panel.hidden:!!force;
+  panel.hidden=!nextOpen;
+  button.setAttribute?.('aria-expanded',nextOpen?'true':'false');
+}
+function closeAllHelpTips(scope=document){
+  if(!scope||typeof scope.querySelectorAll!=='function')return;
+  scope.querySelectorAll('.help-tip-btn[aria-expanded="true"]').forEach(btn=>toggleHelpTip(btn,false));
+}
+function setupDialogFocusRestore(){
+  for(const id of trackedDialogIds){
+    const dialog=$(id);
+    if(!dialog||typeof dialog.addEventListener!=='function')continue;
+    dialog.addEventListener('click',event=>{
+      if(event.target!==dialog)return;
+      const box=dialog.getBoundingClientRect?.();
+      if(!box)return;
+      if(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom)dialog.close();
+    });
+    dialog.addEventListener('close',()=>{
+      closeAllHelpTips(dialog);
+      if(dialogSkipFocusRestore.has(dialog)){
+        dialogSkipFocusRestore.delete(dialog);
+        return;
+      }
+      const opener=dialogOpenerMap.get(dialog);
+      dialogOpenerMap.delete(dialog);
+      if(opener&&typeof opener.focus==='function'&&opener.isConnected!==false)opener.focus();
+    });
+  }
+}
+document.addEventListener('click',event=>{
+  const btn=event.target?.closest?.('.help-tip-btn');
+  if(!btn||!btn.classList?.contains?.('help-tip-btn'))return;
+  event.preventDefault();
+  event.stopPropagation();
+  toggleHelpTip(btn);
+});
+document.addEventListener('keydown',event=>{
+  if(event.key!=='Escape')return;
+  const active=document.activeElement;
+  if(active?.classList?.contains?.('help-tip-btn')&&active.getAttribute?.('aria-expanded')==='true'){
+    event.preventDefault();
+    event.stopPropagation();
+    toggleHelpTip(active,false);
+  }
+});
+
+function hasEnabledExecutionModel(){
+  if(state.execution_endpoints?.rows?.length){
+    return state.execution_endpoints.rows.some(ep=>ep.enabled&&(ep.models||[]).some(m=>m.enabled));
+  }
+  return (state.models||[]).some(m=>m.enabled);
+}
+function enabledModelCount(){
+  if(state.execution_endpoints?.rows?.length){
+    return state.execution_endpoints.rows.filter(ep=>ep.enabled&&(ep.models||[]).some(m=>m.enabled)).length;
+  }
+  return (state.models||[]).filter(m=>m.enabled).length;
+}
+function renderModelsEmptyState(){
+  return '<div class="empty empty-actionable" data-empty-state="models"><div class="empty-symbol" aria-hidden="true">◇</div><strong>还没有配置执行模型</strong><p>先添加本地自建服务（如 Ollama / LM Studio）或线上 API 模型，才能自动路由或手动分派任务。</p><div class="empty-actions"><button type="button" class="button primary" data-empty-action="add-model">＋ 添加执行模型</button><button type="button" class="button secondary" data-empty-action="open-guide" data-guide-section="guide-sec-quickstart">查看配置说明</button></div></div>';
+}
+function renderOnboarding(){
+  const banner=$('onboarding-guide');
+  if(!banner)return;
+  const hasProject=projectView.mode==='project'&&!!projectView.project;
+  const hasModel=hasEnabledExecutionModel();
+  const taskCount=(state.tasks||[]).length;
+  const hasTask=taskCount>0;
+  const needsSetup=!hasProject||!hasModel||!hasTask;
+  const visible=onboardingForceVisible||(!onboardingDismissed&&(onboardingFirstVisit||needsSetup));
+  banner.hidden=!visible;
+  const restoreBtn=$('guide-restore-onboarding');
+  if(restoreBtn)restoreBtn.textContent=onboardingDismissed?'重新显示新手引导条':'定位到新手引导条';
+  if(!visible)return;
+  const summary=$('onboarding-summary');
+  if(summary){
+    summary.textContent=!hasProject
+      ?'下一步：先点击“选择项目”，绑定真实的本机项目目录。'
+      :!hasModel
+      ?'下一步：添加一个本地或线上执行模型并保持启用。'
+      :!hasTask
+      ?'下一步：分派第一个任务，完成后再做独立验收。'
+      :'三步均已就绪，可继续分派任务或随时关闭此引导条。';
+  }
+  const steps=[
+    {
+      num:1,done:hasProject,current:!hasProject,title:'选择项目',
+      desc:hasProject?`已绑定：${projectBaseName(projectView.project)}`:'绑定本机项目目录，任务记录按项目独立保存',
+      action:'select-project',cta:hasProject?'切换项目':'去选择项目',
+    },
+    {
+      num:2,done:hasModel,current:hasProject&&!hasModel,title:'配置执行端',
+      desc:hasModel?`已就绪 ${enabledModelCount()} 个可用执行端/模型`:'添加本地 / API 模型，或在执行端卡片读取原生模型',
+      action:'add-model',cta:hasModel?'添加更多模型':'去添加模型',
+    },
+    {
+      num:3,done:hasTask,current:hasProject&&hasModel&&!hasTask,title:'分派任务',
+      desc:hasTask?`当前项目已有 ${taskCount} 条任务记录`:'写清目标与验收条件；执行完成不等于验收通过',
+      action:'new-task',cta:hasTask?'分派新任务':'分派第一个任务',
+    },
+  ];
+  setMarkup($('onboarding-steps'),steps.map(step=>`<div class="onboarding-step ${step.done?'is-done':step.current?'is-current':''}">
+    <div class="onboarding-step-head"><span class="onboarding-step-num" aria-hidden="true">${step.done?'✓':step.num}</span><strong>${escapeText(step.title)}</strong><span class="onboarding-step-state">${step.done?'已完成':step.current?'当前建议':'待进行'}</span></div>
+    <p>${escapeText(step.desc)}</p>
+    <button type="button" class="button ${step.current?'primary':'secondary'} onboarding-step-cta" data-onboarding-action="${step.action}">${escapeText(step.cta)}</button>
+  </div>`).join(''));
+}
+function dismissOnboarding(){
+  onboardingDismissed=true;
+  onboardingForceVisible=false;
+  try{localStorage.setItem(onboardingDismissedKey,'1');}catch{}
+  renderOnboarding();
+  toast('已关闭新手引导条；随时可在右上角“使用说明”中恢复。');
+}
+function restoreOnboarding(focusBanner=true){
+  onboardingDismissed=false;
+  onboardingForceVisible=true;
+  try{localStorage.removeItem(onboardingDismissedKey);}catch{}
+  renderOnboarding();
+  if(focusBanner){
+    toast('已恢复新手三步引导条。');
+    focusAndScroll($('onboarding-guide'),'[data-onboarding-action]');
+  }
+}
+function focusAndScroll(target,fallbackSelector=null){
+  const node=typeof target==='string'?$(target):target;
+  if(!node)return false;
+  node.scrollIntoView?.({block:'center',behavior:'smooth'});
+  const isFocusable=node.tabIndex>=0||/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(node.tagName||'');
+  const focusTarget=isFocusable
+    ?node
+    :(fallbackSelector&&node.querySelector?.(fallbackSelector))||node.querySelector?.('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href]')||node;
+  if(focusTarget&&typeof focusTarget.focus==='function')focusTarget.focus();
+  return true;
+}
+function openGuideDialog(opener=null,sectionId=null){
+  const dialog=$('guide-dialog');
+  if(!dialog)return;
+  const hostNote=$('guide-host-note');
+  if(hostNote){
+    hostNote.textContent=isDshHost
+      ?'当前处于 DSH 宿主视图（?host=dsh）：顶部余额条显示 DSH 登录账户快照，与执行模型 API 余额分开。'
+      :'当前处于标准 / Codex 宿主视图：顶部额度条显示 GPT / Codex 登录账号共享额度。';
+  }
+  renderOnboarding();
+  showDialogModal(dialog,opener||$('guide-open'));
+  if(sectionId){
+    $(sectionId)?.scrollIntoView?.({block:'start',behavior:'instant'});
+  }else if($('guide-body')){
+    $('guide-body').scrollTop=0;
+  }
+}
+function runGuideAction(action,sectionId=null){
+  const guide=$('guide-dialog');
+  if(guide?.open)closeDialogSilently(guide);
+  if(action==='select-project'){
+    focusAndScroll(document.querySelector?.('.project-view-bar')||$('project-view-switch'));
+    openProjectMenu();
+    $('project-view-switch')?.focus?.();
+    return;
+  }
+  if(action==='add-model'){
+    openModel();
+    return;
+  }
+  if(action==='new-task'){
+    if(projectView.mode==='unbound'){
+      toast('请先在顶部“选择项目”绑定一个本机项目目录，再分派任务。',true);
+      focusAndScroll(document.querySelector?.('.project-view-bar')||$('project-view-switch'));
+      openProjectMenu();
+      $('project-view-switch')?.focus?.();
+      return;
+    }
+    const enabled=(state.models||[]).filter(m=>m.enabled);
+    if(!enabled.length){
+      toast('当前还没有已启用的执行模型；已为你打开“添加执行模型”，保存后即可分派任务。',true);
+      openModel();
+      return;
+    }
+    const inScope=inScopeModels(enabled);
+    if(!inScope.length){
+      toast(`执行模型范围「${scopeLabel()}」下没有已启用的模型；请先在预算与权限中调整范围或启用模型。`,true);
+      if(state.workflow&&$('workflow-settings')?.onclick)$('workflow-settings').onclick();
+      return;
+    }
+    openTask();
+    return;
+  }
+  if(action==='new-goal'){
+    if(projectView.mode==='unbound'){
+      toast('新建目标需要先选择具体项目目录；已为你定位到顶部“选择项目”。',true);
+      focusAndScroll(document.querySelector?.('.project-view-bar')||$('project-view-switch'));
+      openProjectMenu();
+      $('project-view-switch')?.focus?.();
+      return;
+    }
+    $('new-goal')?.onclick?.();
+    return;
+  }
+  if(action==='open-workflow'){
+    if(!state.workflow){
+      toast('尚未读取到预算与权限配置，请先确认工作台服务已连接。',true);
+      focusAndScroll($('workflow-settings'));
+      return;
+    }
+    $('workflow-settings')?.onclick?.();
+    return;
+  }
+  if(action==='focus-workflow'){
+    focusAndScroll(document.querySelector?.('.workflow-bar')||$('workflow-toggle'),'#workflow-toggle');
+    $('workflow-toggle')?.focus?.();
+    return;
+  }
+  if(action==='focus-models'){
+    focusAndScroll(document.querySelector?.('.models-panel')||$('models'),'#add-model-small');
+    return;
+  }
+  if(action==='focus-activity'){
+    focusAndScroll(document.querySelector?.('.activity-panel')||$('task-list'),'.filter.active');
+    return;
+  }
+  if(action==='focus-usage'){
+    focusAndScroll($('usage-bar'),'#usage-refresh');
+    $('usage-refresh')?.focus?.();
+    return;
+  }
+  if(action==='open-history'){
+    openTaskHistory();
+    return;
+  }
+  if(action==='open-first-endpoint'){
+    const rows=state.execution_endpoints?.rows||[];
+    if(rows.length){
+      openEndpointDialog(rows[0].id);
+      setEndpointTab('diagnostics');
+      return;
+    }
+    if((state.models||[]).length){
+      toast('当前为模型卡片模式，请在左侧卡片点击“测试连接”或“编辑”。');
+      focusAndScroll(document.querySelector?.('.models-panel')||$('models'),'[data-model-action]');
+      return;
+    }
+    toast('当前没有可诊断的执行端或模型；请先添加执行模型。',true);
+    openModel();
+    return;
+  }
+  if(action==='restore-onboarding'){
+    restoreOnboarding(true);
+    return;
+  }
+  if(action==='reset-filter'){
+    taskFilter='all';
+    document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b.dataset.filter==='all'));
+    renderTasks();
+    return;
+  }
+  if(action==='refresh'){
+    refresh();
+    refreshProjectStorage();
+    return;
+  }
+  if(action==='open-guide'){
+    openGuideDialog(null,sectionId);
+  }
+}
+function handleEmptyAction(button){
+  const action=button?.dataset?.emptyAction;
+  if(!action)return;
+  runGuideAction(action,button.dataset.guideSection||null);
+}
+
+if($('guide-open'))$('guide-open').onclick=()=>openGuideDialog($('guide-open'));
+if($('onboarding-dismiss'))$('onboarding-dismiss').onclick=()=>dismissOnboarding();
+if($('onboarding-guide'))$('onboarding-guide').addEventListener('click',event=>{
+  const btn=event.target?.closest?.('[data-onboarding-action]');
+  if(!btn?.dataset?.onboardingAction)return;
+  if(btn.dataset.onboardingAction==='open-guide')openGuideDialog(btn);
+  else runGuideAction(btn.dataset.onboardingAction);
+});
+if($('guide-dialog'))$('guide-dialog').addEventListener('click',event=>{
+  const jump=event.target?.closest?.('[data-guide-jump]');
+  if(jump?.dataset?.guideJump){
+    const target=$(jump.dataset.guideJump);
+    target?.scrollIntoView?.({block:'start',behavior:'smooth'});
+    return;
+  }
+  const act=event.target?.closest?.('[data-guide-action]');
+  if(act?.dataset?.guideAction){
+    runGuideAction(act.dataset.guideAction);
+  }
+});
+window.addEventListener('storage',event=>{
+  if(event.key!==onboardingDismissedKey&&event.key!==null)return;
+  onboardingDismissed=event.newValue==='1';
+  if(onboardingDismissed)onboardingForceVisible=false;
+  renderOnboarding();
+});
+setupDialogFocusRestore();
+renderOnboarding();
