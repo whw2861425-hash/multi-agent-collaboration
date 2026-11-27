@@ -1,0 +1,95 @@
+# model-desk-dsh-brain
+
+多agent协作的可选 DSH 原生主脑插件。只安装到 DSH **desktop 主脑 profile**，不安装到 DSH/Pi 执行器。
+
+## 当前版本
+
+本包为 **0.2.20 源码包**，在 0.2.19 插件运行时行为不变的前提下，将桌面安装器（`dsh_brain_desktop.py`）、配置生成器（`dsh_brain_plugin.py`）与 Node CLI（`tools/cli.cjs`）一并收进插件包，使已安装插件自带 `check`/`uninstall` 所需代码，同时保留工作台 `.local-worker` 现有入口可用。
+
+0.2.19 起的前置分支自动集成配套能力继续保留。维护者本机已有配套安装与入口核对，真实多分支联合集成尚未完成验收；使用者仍须按自己的安装路径准备新资料并验证。`brain_plan` 可提出明确联合检查，用户批准原版本后，原主脑把已验收前置成果送入现有集成队列；检查通过仍需独立验收。原任务归属、权限与未知不重发保持。详见[自动集成范围](../../docs/APPROVED_PLAN_INTEGRATION.md)、[批准计划](../../docs/APPROVED_PLAN.md)与[异常收尾限制](../../docs/INTEGRATION_RECOVERY.md)。
+
+保留 0.2.16 状态展示与自主派发、0.2.15 正式集成独立验收能力：普通新任务默认 workspace，files 只作预期交付；仅用户明确要求才启用文件白名单。配套工作台与正式读取区分执行、验收、收尾和集成，未知状态不追认为成功。`brain_accept_integration` 需要主脑检查实际副本与独立证据，后续阶段才可采用冻结提交；不自动更新原树、派发或重试。模型、权限和用户保存的并发保持。部署和原生 GUI 验收另记。
+
+保留 0.2.12 的 `brain_request_status(request_id)` 及配套回执可靠性修复；未查到不代表未执行，不授权重派。0.2.12 已在本机安装核对，用户转述的原生新工具/完整 JSON 复验通过；真实回执丢失找回仍仅离线模拟通过。详见 [请求可靠性](../../docs/REQUEST_RELIABILITY.md)。
+
+沿用首次回复预检信号、右侧 `/api` 入口和独立 PowerShell 7 启动器。本包不包含完整工作台后台，新查询须与配套后台一起升级；已有常驻 MCP 连接不承诺自动加载新工具。
+
+维护者此前原生验证使用 Windows、DSH `0.2.1-rc.2`。0.2.6 的正常单任务/两任务批次、完成后一次唤醒、受控失败通知、失败详情读取已验证。0.2.10 的右侧入口与首次回复信号已由用户确认，但关闭 Codex 后冷启动失败：旧公共启动器只查 PATH，找不到已有的 PowerShell 7 副本。0.2.11 与 Codex MCP、目录选择器共用解析器，在隔离临时安装中用真实启动脚本、删除 Codex 环境/PATH 后的冷启动已通过；实际关闭 Codex 后的 DSH 界面仍需安装后确认。
+
+PowerShell 7 仍是本机依赖。解析器优先检查显式 `MODEL_DESK_PWSH`（绝对路径），然后系统安装、PATH 和已存在的本机运行时副本；使用缓存中的副本不需要启动其所属应用，但缓存被删除时仍需系统安装或显式路径。不会下载安装依赖，也不会降级为 Windows PowerShell 5。安装器核对配套解析器与启动器的哈希。
+
+首次发消息后，主脑应先真实预检，再在第一条可见回复开头显示 `user_signal.text`：绿色“多 Agent 协作已就绪”、灰色“协作已关闭”、黄色“已连接但没有可派发模型”或红色“协作未就绪”。关闭时只报告状态，不因这条提示启动服务或自动派发。绿色只确认连接、开关、责任绑定与候选，未实测模型接口，不是派发/验收成功。后续仅状态变化时提示。该展示由原生上下文规则要求模型执行，不是聊天输出的强制渲染拦截；插件完全未加载时也无法自行发出信号。没有看到提示，不应默认协作已正确加载。
+
+## 功能与日常使用
+
+1. 用户选择原生项目/聊天，插件据其实际会话绑定工作台；未知项目保持未绑定，不猜安装目录或最近项目。
+2. 从原生右侧入口打开中文“模型工作台”。此次点击会由 DSH Host 按需启动或复用同安装目录的工作台，确认就绪后打开，不需要运行 Codex；导入插件和发现工具本身仍不启动服务。
+3. 配置执行模型和每模型默认 Agent，打开“多 Agent 协作”，正常描述需求。主脑负责选型、决策和独立验收，执行模型负责调查、实现和测试。
+4. 完成本批派发后调用一次 `brain_wait(action=start, task_ids=[全部原编号])`。只有 `waiting=true` 才说明已订阅并结束原轮次。
+5. 全部任务结束后，本地等待进程向原聊天尝试一次固定通知。接收后登记 `received`，主脑独立检查，再分别验收。`completed`、通知接收和验收通过是不同状态。
+
+协作开启时，新会话首次响应先 `brain_preflight`；后续新执行需求每轮一次。该工具可在原生启动配置允许时启动服务，不启动执行模型、不派发任务；读取结果中包含真实开关、范围、候选与归属。创作、文案、素材和文件生成也需要评估是否派发；简单一步、核心风险判断与独立验收允许主脑处理并说明理由。关闭协作时不注入自动派发提醒，也不全局拦截普通 write/bash 工具。
+
+等待阶段不调用主脑模型；派发、完成唤醒及验收会产生主脑用量，执行模型也可能收费。关闭聊天、退出/重启 DSH 或操作系统休眠后的通知恢复没有原生保证。未知投递不自动重发或重派；停止通知不取消任务。
+
+顶部 DSH 余额来自官方登录账户接口的公开快照，通常约两分钟更新一次；与工作台执行模型 API Key 的账户独立，不假定额度互通。失联/过期应显示未知，不读取认证文件补齐余额。
+
+## 安装方式
+
+需要包含本包和匹配后台的完整多agent协作工作台。完整源码里的 `docs/DSH_USAGE.md` 提供安装、升级、卸载命令；`docs/DSH_RELEASE.md` 给出配套版本与验收边界。在源码中它们位于本目录上两级的 `docs/`；独立 tgz 不包含这些源码文档。
+
+由工作台的 `.local-worker/dsh_brain_desktop.py` 或插件包自带的 `tools/cli.cjs` 按显式工作台、Python、DSH 可执行文件与 `DSH_HOME` 准备安装资料，再分别执行 `check`、`install`。安装前等待执行任务结束、完全退出 DSH；安装器不会替用户关闭或重启应用。
+
+Node CLI（`tools/cli.cjs`，Node 20 CommonJS 单一入口）将参数原样转发给同包 `dsh_brain_desktop.py`，不自动重试、不启动服务、不调用 registry；`install`/`uninstall` 的环境变量由安装器按收据写入或清除：
+
+```powershell
+# 查看帮助与版本
+node integrations/dsh-brain/tools/cli.cjs --help
+node integrations/dsh-brain/tools/cli.cjs --version
+
+# 仅从仓库源码目录运行 prepare（须显式传 --workbench 与 --python 绝对路径）
+node integrations/dsh-brain/tools/cli.cjs prepare --output <资料目录> --workbench <工作台目录> --python <Python路径> --executable <DSH可执行文件> --home <DSH_HOME>
+
+# 其余命令从 <资料目录>/plan.json 读取 workbench 与 python
+node <插件目录>/tools/cli.cjs check --directory <资料目录>
+node <插件目录>/tools/cli.cjs uninstall --directory <资料目录>
+```
+
+使用边界：
+- `prepare` **只能从仓库源码运行**，不得从已安装插件副本打包。
+- 已安装插件副本自带的 `tools/cli.cjs` / `dsh_brain_desktop.py` **只用于 `check` / `uninstall`**（以及按原收据核查），通过 `--directory <资料目录>` 读取 `plan.json`。
+- **不得在 DSH 侧栏内执行安装、升级或卸载**；侧栏（`client.mjs`）只负责打开本地工作台入口。
+
+`prepare` 写一个新的、专属本机安装资料目录；`check` 连接已运行的工作台做无任务变更权限的预检。`install` / `uninstall` 才调用官方 desktop 包管理命令并维护自己的环境值。已有同名插件不被收养或覆盖；升级先使用原资料目录的收据卸载，再在新目录准备和安装。
+
+准备目录里的 `plan.json`、`config.json`、`plugin.tgz`、安装后的 `receipt.json` 都需保留，不能当临时缓存删除，也不应随公开发布分享。后台源码或 DSH 安装改变后，旧计划的指纹可能失效；重新准备，不能改旧计划/收据冒充匹配。
+
+没有设置内联配置时，插件从 `MODEL_DESK_DSH_BRAIN_CONFIG` 读取唯一的本机 JSON 配置路径。安装器维护这一条 User 环境值；配置缺失时保持未启用，不猜项目或路径。公开包不含用户配置、账号或密钥。
+
+## 固定十一文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `package.json` | 包身份、版本、bin 及 Host/Client 声明（无 `scripts`） |
+| `index.cjs` | 主脑绑定、规则、工具作用域 |
+| `client.mjs` | 原生右侧工作台入口 |
+| `account.cjs` | 官方登录账户余额快照 |
+| `wakeup.cjs` | 原聊天固定引用通知 |
+| `cordis.patch.yml` | desktop 插件条目 |
+| `dsh_brain_desktop.py` | 桌面主脑插件安装器与校验入口（与 `.local-worker` 同名文件逐字节一致） |
+| `dsh_brain_plugin.py` | 本机 JSON 配置生成器（与 `.local-worker` 同名文件逐字节一致） |
+| `tools/cli.cjs` | Node 20 CommonJS 单一 CLI 入口（转发给 `dsh_brain_desktop.py`） |
+| `README.md` | 当前包说明 |
+| `LICENSE` | MIT 许可证 |
+
+安装器把唯一的客户端来源标记替换成 Host 配置的同一回环 `panelUrl`。自定义端口必须重新准备；不能只改 live config，造成界面与工具连接不同后台。
+
+## 权限与异常
+
+项目、原生聊天和角色来自宿主绑定，工具参数不能改 owner/project。子 Agent 和执行器不获得主脑派发/验收权限。插件每次派发、整改前重读协作开关；关闭不取消旧任务。
+
+模型范围、模型保存的执行 Agent、付费授权及预算门禁仍由共同后台执行。同项目历史可以只读，不能据此验收、整改、接管别的 owner 的任务。工具参数防护和记录隔离是应用层机制，不是 OS 沙箱。
+
+任务失败后保留原错误和未验收状态；新后台在 status/delivery 返回 `execution_error`，status 还保留兼容 `error`。读取失败不等于任务成功，结果未知不换 request_id 重派。原生取消/待恢复、未知投递、重启/休眠及跨工作区的行为仍需各自验证。
+
+本包 MIT；DSH、Pi、Codex 和其他第三方运行时由用户自行安装并遵守其许可。仓库默认不执行 npm 发布，候选包准备不等于已公开上线。
