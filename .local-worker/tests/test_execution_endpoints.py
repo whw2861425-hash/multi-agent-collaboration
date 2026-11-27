@@ -277,7 +277,7 @@ class EndpointTests(unittest.TestCase):
                 codex_worker.model_row_id(bad)
 
         ep.update('codex', {'enabled': True}, self.settings)
-        first = ep.update('codex', {'register_native_model': {'model': 'Sol'}}, self.settings)
+        first = ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}}, self.settings)
         self.assertEqual(first['current_model'], 'codex-Sol')
         self.assertEqual(first['auto_models'], ['codex-Sol'])
         self.assertFalse(first['model']['account_verification']['verified'])
@@ -356,8 +356,8 @@ class EndpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '目录'):
             ep.update('antigravity', {'register_native_model': {'model': 'claude-not-in-catalog'}}, self.settings)
 
-        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro'}}, self.settings)
-        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5'}}, self.settings)
+        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro', 'auto_candidate': True}}, self.settings)
+        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5', 'auto_candidate': True}}, self.settings)
         sonnet = ep.update('antigravity', {'register_native_model': {'model': 'claude-sonnet-5.5', 'auto_candidate': False}}, self.settings)
         gem_id, opus_id, sonnet_id = gem['model']['id'], opus['model']['id'], sonnet['model']['id']
 
@@ -432,8 +432,8 @@ class EndpointTests(unittest.TestCase):
         import antigravity_worker
 
         ep.update('codex', {'enabled': True}, self.settings)
-        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, self.settings)
-        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra', 'auto_candidate': True}}, self.settings)
         sol = registry.get_model('codex-Sol')
         # Switch card current_model and remove Sol from auto_models; queued task snapshot still passes scope_gate.
         ep.update('codex', {'current_model': 'codex-Astra'}, self.settings)
@@ -520,6 +520,44 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(legacy['current_model'], 'codex-Sol')
         self.assertIsNone(ep.snapshot()['endpoints']['codex'].get('auto_models'))
         self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True), 'codex')
+
+    def test_four_native_models_persist_and_new_automatic_membership_is_explicit(self):
+        import antigravity_worker
+
+        registry.write_json(self.root / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512, 'status': 'ready',
+            'models': [
+                {'modelId': 'gemini-4-neon', 'name': 'Gemini 4 Neon'},
+                {'modelId': 'claude-sonnet-5-5', 'name': 'Claude Sonnet 5.5'},
+            ],
+        })
+        for endpoint, primary, secondary in [
+            ('codex', 'gpt-6.2-sol', 'gpt-6.2-astra'),
+            ('antigravity', 'gemini-4-neon', 'claude-sonnet-5-5'),
+        ]:
+            with self.subTest(endpoint=endpoint):
+                ep.update(endpoint, {'enabled': True}, self.settings)
+                first = ep.update(endpoint, {'register_native_model': {'model': primary, 'auto_candidate': True}},
+                                  self.settings)['model']
+                second = ep.update(endpoint, {'register_native_model': {'model': secondary, 'set_current': True}},
+                                   self.settings)['model']
+                row = ep.snapshot()['endpoints'][endpoint]
+                self.assertEqual(row['current_model'], second['id'])
+                self.assertEqual(row['auto_models'], [first['id']])
+                self.assertEqual(ep.gate(endpoint, registry.get_model(second['id']), self.settings), endpoint)
+                with self.assertRaisesRegex(ValueError, '自动候选'):
+                    ep.gate(endpoint, registry.get_model(second['id']), self.settings, automatic=True)
+                ep.update(endpoint, {'auto_models': [first['id'], second['id']]}, self.settings)
+                self.assertEqual(ep.gate(endpoint, registry.get_model(second['id']), self.settings, automatic=True),
+                                 endpoint)
+
+        models = {model['model'] for model in registry.list_models()['models']}
+        self.assertTrue({'gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon', 'claude-sonnet-5-5'} <= models)
+        registry.upsert_model({'provider': 'codex', 'model': 'gpt-6.2-sol', 'enabled': False},
+                              model_id='codex-gpt-6.2-sol')
+        with self.assertRaisesRegex(ValueError, '已启用'):
+            ep.update('codex', {'native_model': 'gpt-6.2-sol'}, self.settings)
+        self.assertEqual(ep.snapshot()['endpoints']['codex']['current_model'], 'codex-gpt-6.2-astra')
 
     def test_register_native_model_enforces_32_auto_candidate_limit_without_corrupting_config(self):
         import antigravity_worker

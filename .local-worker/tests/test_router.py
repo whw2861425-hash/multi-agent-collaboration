@@ -283,6 +283,34 @@ class RoutePreviewTests(RouterBase):
         self.assertFalse(preview['candidates'][0]['selected'])
         self.assertIn('已存在的文件', preview['no_candidate_reason'])
 
+    def test_backup_preview_preserves_paid_budget_lock_and_unknown_resources(self):
+        import panel_server as panel
+
+        models = [self.paid, {**self.paid, 'id': 'second', 'name': 'Separate paid backend'}]
+        candidate = {'model_id': 'second', 'engine': 'dsh', 'eligible': True}
+        args = dict(mode='auto', route={'candidates': [candidate]},
+                    routing_body=self.body, routing_data={'models': models},
+                    settings={**self.on, 'enforce_paid_budget': True},
+                    tasks=[], task_conn_obs={}, daily_cost={'remaining_cny': 10},
+                    kind='edit', files=['a.py'], readonly_files=[], project_resolved=self.project,
+                    link_parent=None, stage_limited=False, require_brain_agent=False,
+                    readiness_fn=lambda _engine: {'ready': True}, reservations={}, primary_model_id='paid',
+                    primary_resource='first-backend')
+        conc = {'shared_resource': {'resource': 'other-backend'}, 'currently_blocked': False,
+                'parallel_semantic': {'independent_endpoints_parallel': True}}
+        access = {'access_mode': 'project', 'access_mode_label': '项目范围'}
+        with patch.object(panel, '_preview_candidate_gate', return_value=(access, None)), \
+                patch.object(panel, '_preview_concurrency_for', return_value=conc), \
+                patch.object(panel.execution_resources, 'safe_snapshot') as snapshot:
+            alternatives, _ = panel._preview_alternatives(**args, res_error='')
+            self.assertEqual(len(alternatives), 1)
+            self.assertIn('共享付费预算锁', alternatives[0]['reason'])
+            self.assertFalse(alternatives[0]['shares_primary_resource'])
+            none, note = panel._preview_alternatives(**args, res_error='unreadable')
+            self.assertEqual(none, [])
+            self.assertIn('资源注册表不可读', note)
+            snapshot.assert_not_called()
+
     def test_successful_manual_preview_reports_binding_and_access_without_enqueue(self):
         import panel_server as panel
 
@@ -305,8 +333,8 @@ class RoutePreviewTests(RouterBase):
 
         native_settings = {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False}
         ep.update('codex', {'enabled': True}, native_settings)
-        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, native_settings)
-        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra', 'auto_candidate': True}}, native_settings)
         ep.update('codex', {'register_native_model': {'model': 'extra', 'auto_candidate': False}}, native_settings)
 
         registry.write_json(registry.HERE / antigravity_worker.CATALOG, {
@@ -318,8 +346,8 @@ class RoutePreviewTests(RouterBase):
             ],
         })
         ep.update('antigravity', {'enabled': True}, native_settings)
-        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro'}}, native_settings)['model']
-        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5'}}, native_settings)['model']
+        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro', 'auto_candidate': True}}, native_settings)['model']
+        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5', 'auto_candidate': True}}, native_settings)['model']
 
         with patch.object(panel.workflow_settings, 'snapshot', return_value=native_settings), \
              patch.object(engines, 'availability', return_value={'ready': True, 'name': 'fixture'}), \
@@ -463,7 +491,7 @@ class RoutePreviewTests(RouterBase):
             'models': [local_ok, local_fresh_fail, local_disabled_ep, paid_model],
         })
         ep.update('codex', {'enabled': True}, {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False})
-        ep.update('codex', {'register_native_model': {'model': 'Sol'}},
+        ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}},
                   {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False})
 
         # paid_allowed=False + enforce_paid_budget=True: manual preview of paid_ds fails,
@@ -525,8 +553,8 @@ class RoutePreviewTests(RouterBase):
         native_settings = {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False,
                            'max_parallel_tasks': 1}
         ep.update('codex', {'enabled': True}, native_settings)
-        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, native_settings)
-        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol', 'auto_candidate': True}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra', 'auto_candidate': True}}, native_settings)
 
         # Default capacity=1 stays serial and clearly explained without changing defaults.
         with patch.object(panel.workflow_settings, 'snapshot', return_value=native_settings), \

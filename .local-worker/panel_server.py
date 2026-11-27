@@ -1601,7 +1601,10 @@ def _preview_alternatives(*, mode, route, routing_body, routing_data, settings, 
     if settings.get('enforce_model_call_limit', True) and req['expected_calls'] > settings['max_model_calls']:
         return [], '预计请求次数超过任务硬上限，不列出可用备选（不会绕过限制）。'
 
+    if res_error:
+        return [], '执行资源注册表不可读，核对后才能判断当前可用备选。'
     model_index = {m.get('id'): m for m in routing_data.get('models') or [] if isinstance(m, dict) and m.get('id')}
+    primary_model = model_index.get(primary_model_id)
     pool = []
     if mode == 'auto':
         if isinstance(route, dict) and isinstance(route.get('candidates'), list):
@@ -1666,8 +1669,11 @@ def _preview_alternatives(*, mode, route, routing_body, routing_data, settings, 
             relation = '当前存在资源或容量占用，选择后将排队等待'
         elif same_resource:
             relation = '与当前目标共享同一账号/后端互斥锁（串行）'
+        elif (settings.get('enforce_paid_budget', True) and primary_model is not None
+              and model_router.is_paid(primary_model) and model_router.is_paid(src)):
+            relation = '两项任务共享付费预算锁，启用金额上限时串行'
         elif conc['parallel_semantic']['independent_endpoints_parallel']:
-            relation = '独立执行端/后端（并发上限 > 1 时可并行）'
+            relation = '独立执行端或后端，满足项目和预算约束时可并行'
         else:
             relation = '独立执行端/后端（当前全局并发上限为 1，按串行排队）'
         alt_row = {
