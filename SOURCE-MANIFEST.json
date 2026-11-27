@@ -76,8 +76,8 @@
     },
     {
       "path": ".local-worker/agent-runtime/record-protection.cjs",
-      "sha256": "19d5b7fa4e8096f9aed38a902e378075f5ac26e1838bfef7f50b82171d8102ff",
-      "bytes": 5363
+      "sha256": "f69cc21120e7bd42cfc345564d98552c6eb964310701274f537f06d21e71fca5",
+      "bytes": 5534
     },
     {
       "path": ".local-worker/agent-runtime/run-antigravity.mjs",
@@ -266,8 +266,8 @@
     },
     {
       "path": ".local-worker/dsh_worker.py",
-      "sha256": "2ad32d307956219cc2d6d1d100f79bcfd6a3f5b593f8347b07d6661c654ae105",
-      "bytes": 54186
+      "sha256": "1a9dea09459192822747d4f6f7b7b08eeb5b616724e43eb3ef12dd9d63bb93eb",
+      "bytes": 54579
     },
     {
       "path": ".local-worker/empty.env",
@@ -381,8 +381,8 @@
     },
     {
       "path": ".local-worker/panel/app.js",
-      "sha256": "5756e8b83b569d50fd94a078f8742ada3c992b1f070225a483274feacfa17ce5",
-      "bytes": 214511
+      "sha256": "fe40194b2d77a7e49f13882686defb8bc57a7da4bd00397f6301e8518ea96e2c",
+      "bytes": 212803
     },
     {
       "path": ".local-worker/panel/approved-plan.js",
@@ -406,8 +406,8 @@
     },
     {
       "path": ".local-worker/panel/index.html",
-      "sha256": "beef9717d580aaf3d06acada3d180691040d164cec8efe1e6dbb979aca0a331c",
-      "bytes": 59023
+      "sha256": "037d11b6f9bfa0d9762792281c0a0541a3fe9e38bf831ae62efbe792396ca616",
+      "bytes": 58841
     },
     {
       "path": ".local-worker/panel/integration-queue.css",
@@ -471,8 +471,8 @@
     },
     {
       "path": ".local-worker/pi_worker.py",
-      "sha256": "10ad128dbbff294e24b370e537f57328c927d5dfab1a03638362b3bb02f71453",
-      "bytes": 13339
+      "sha256": "76e03a609c6d9ca1ae6fd8c7e3238fb641046516f9f1bf9184d638a9a4cfb999",
+      "bytes": 13383
     },
     {
       "path": ".local-worker/pick_project_folder.ps1",
@@ -856,8 +856,8 @@
     },
     {
       "path": ".local-worker/tests/test_dsh.py",
-      "sha256": "b7054eddeb496be0c182b60c58437d5242d5ebbcb546d2907e786484681438cb",
-      "bytes": 23465
+      "sha256": "ccf365713770ed368a9d72b2b3a42cc16991be78b6040e0a47447442b10f8408",
+      "bytes": 23754
     },
     {
       "path": ".local-worker/tests/test_dsh_account.cjs",
@@ -916,8 +916,8 @@
     },
     {
       "path": ".local-worker/tests/test_endpoint_cards.cjs",
-      "sha256": "cc41a802ef6a2cd693d3afc3d16e54512be20b08cf2bfa24e1a370412430e234",
-      "bytes": 18579
+      "sha256": "7fa231e6b0b74b73ba0a788b9618c3557b620f7ac9993f6d40c21534e8ec7f15",
+      "bytes": 18995
     },
     {
       "path": ".local-worker/tests/test_endpoint_readiness.py",
@@ -991,8 +991,8 @@
     },
     {
       "path": ".local-worker/tests/test_host_balance_ui.cjs",
-      "sha256": "10512ed9ddf600640bb7cf8721da4bf296e26b09278763d18ab0b2969bacf02e",
-      "bytes": 6491
+      "sha256": "1d2c1f467d3504f55f4f39fb0a8c55d852a46da0cba6a459cb5bbaf49525df56",
+      "bytes": 6557
     },
     {
       "path": ".local-worker/tests/test_integration_acceptance_gateway.py",
@@ -1056,8 +1056,8 @@
     },
     {
       "path": ".local-worker/tests/test_native_workspace_binding.py",
-      "sha256": "e9b7c5dda55b8c81a3b236d5d564908cc844056acc1aadd65230f4487e4cb3e4",
-      "bytes": 20952
+      "sha256": "7f9ea3f1b5e4d4628d47524d0f27471cb85cc669c25ea3c6b9c2476ad9190d04",
+      "bytes": 21035
     },
     {
       "path": ".local-worker/tests/test_opensource_bootstrap.py",
@@ -1191,8 +1191,8 @@
     },
     {
       "path": ".local-worker/tests/test_record_protection.cjs",
-      "sha256": "d4e20fcc0140d0707b20fab241e2ebb405418a4cb7a4427046a955cf7dda455d",
-      "bytes": 20668
+      "sha256": "d12f37c70febe1b0ba81e36f57bcdfd97a325226395a72cc026a4f584d8260bc",
+      "bytes": 21579
     },
     {
       "path": ".local-worker/tests/test_record_protection.py",
@@ -1201,8 +1201,8 @@
     },
     {
       "path": ".local-worker/tests/test_record_protection_runtime.cjs",
-      "sha256": "aad3d35396e9a0528cbc49f0dbd2c19f801d24ae5e0b7c53cc2c811f4d7d509c",
-      "bytes": 28534
+      "sha256": "9a20bb5fad22ee050f1b5a151333c5941a2f269663ef41b9197612108e47166f",
+      "bytes": 28736
     },
     {
       "path": ".local-worker/tests/test_recovery_mcp_route.py",
