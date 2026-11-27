@@ -175,9 +175,9 @@ def _job(temp, install, action, identity, timeout, *, kind='chat', work=None):
     profile = temp / 'gemini'
     config = profile / 'antigravity-cli'
     config.mkdir(parents=True)
-    deny = ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)']
+    deny = ['mcp(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)']
     if kind != 'edit':
-        deny.append('write_file(*)')
+        deny.extend(['command(*)', 'write_file(*)'])
     (config / 'settings.json').write_text(json.dumps({
         'toolPermission': 'strict',
         'allowNonWorkspaceAccess': False,

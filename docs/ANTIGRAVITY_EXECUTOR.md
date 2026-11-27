@@ -42,7 +42,7 @@ Node 桥接受明确列出的只读上下文文件。控制器将普通文件复
 
 编辑任务要求控制器创建的专用 Git worktree。控制器核对分支、仓库和记录归属，负责冻结业务提交。只读任务仍在独立目录中读取明确选取的文件副本。两种任务均使用独立配置和新 ACP 会话。
 
-实测 CLI 1.5.17 从 `--gemini-dir <临时 profile>` 下的 `config/hooks.json` 加载全局钩子。任务 worktree 无需写入钩子或策略文件。含原生项目钩子、MCP 配置或可执行插件配置的任务在启动前拒绝。ACP 默认拒绝，其单次许可要求当前父会话、真实路径、工具类型和本次原生调用凭证一致。钩子只允许经许可的普通文件读取与编辑（`read_file`/`view_file` 与 `write_file`/`edit_file`），尊重已声明文件和只读范围，拒绝记录、原项目、外部路径、命令、MCP、URL 和非沙箱工具。保护属于工具参数校验。见 [Antigravity Hooks](https://antigravity.google/docs/hooks)。
+实测 CLI 1.5.17 从 `--gemini-dir <临时 profile>` 下的 `config/hooks.json` 加载全局钩子。任务 worktree 无需写入钩子或策略文件。含原生项目钩子、MCP 配置或可执行插件配置的任务在启动前拒绝。ACP 默认拒绝，其单次许可要求当前父会话、工具类型、目标和本次原生调用凭证一致。文件工具按任务声明核对真实路径和读写范围。编辑任务的有限直接命令按下方权限矩阵核对命令和工作目录。见 [Antigravity Hooks](https://antigravity.google/docs/hooks)。
 
 使用 `.local-worker/tests/probe_antigravity_native.py` 走真实 worker，CLI 1.5.17 / acpx 0.19.5，模型 `gemini-4-hydrogen`。验收使用临时 Git 仓库、真实任务 worktree、独立记录及模型目录。
 
@@ -70,11 +70,13 @@ CLI 路线的启动命令是 `agy.exe acp`，以 JSON-RPC 通过标准输入和�
 | --- | --- |
 | 只读任务 | 独立目录内的明确文件副本可读。 |
 | 编辑任务 | 任务 worktree 内普通文件可读，可按任务范围写入。控制器负责 Git 提交。 |
-| 记录与私有路径 | `.model-desk`、Git 元数据、任务外路径、认证与原生配置受保护。命令、MCP、URL、非沙箱工具均拒绝。 |
+| 有限直接命令 | 仅编辑任务可以申请 `node --check`、`node --test`、`python/py -m unittest`、`python/py -m pytest`，以及 `git status/diff/log/show/rev-parse/ls-files`。工作目录必须在任务 worktree 内，参数必须符合对应子命令的允许格式。钩子要求 ACP 逐次批准，ACP 核对当前会话、原生工具名、命令和工作目录后消费一次凭证，`protection.allowed_commands` 记录批准次数。 |
+| 进度 | 合法的 `update_steps` 请求由钩子直接放行并记录证据。 |
+| 记录与私有路径 | `.model-desk`、显式 Git 元数据路径、任务外路径、认证与原生配置受保护。复合命令、重定向、变量展开、未知参数、MCP、URL 和非沙箱工具均拒绝。 |
 | 取消与收尾 | 发送前取消有明确状态。已发送任务的取消请求只针对本会话，原执行结果保留未知。 |
 | 原生账户用量 | 逐任务金额和底层请求数未知。必须有账户授权，启用任一强制上限时派发会拒绝。 |
 
-acpx 的 `fs: false` 和 `terminal: false` 关闭 ACP 客户端回调。Antigravity 自己执行的工具还需要通过原生策略加以限制。应在原生会话中验证策略是否生效，以及哪些工具请求确实会经由 ACP 上报。DSH 的保护凭证来自其已装载的原生插件，Antigravity 需要自己的原生证据。见 [Antigravity 权限规则](https://antigravity.google/docs/permissions/)和 [工作台执行端契约](EXECUTOR_CONTRACT.md)。
+acpx 的 `fs: false` 和 `terminal: false` 关闭 ACP 客户端回调。Antigravity 保留 `--sandbox` 和原生终端沙箱。工作台钩子只核对结构化参数及明确的命令目标，无法推断测试代码、插件或 Git 配置在运行时发起的间接 I/O。这层校验的边界是工具参数，操作系统级隔离由运行环境负责。有限命令的钩子和 ACP 许可由离线 fixture 覆盖，原生 CLI 的命令请求形状和放行仍需真机确认。见 [Antigravity 权限规则](https://antigravity.google/docs/permissions/)和 [工作台执行端契约](EXECUTOR_CONTRACT.md)。
 
 ## 阶段 3 面板与交付
 

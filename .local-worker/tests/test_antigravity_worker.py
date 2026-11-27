@@ -184,7 +184,37 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(attempted)
         proof = next(e for e in events if e['type'] == 'protection')
-        self.assertEqual(proof['denied_tools'], ['run_command', 'mcp_tool', 'read_url', 'unsandboxed'])
+        self.assertEqual(proof['denied_tools'],
+                         ['mcp_tool', 'read_url', 'unsandboxed', 'run_command', 'update_steps'])
+        self.assertEqual(proof['allowed_commands'], 0)
+        self.assertEqual([e['reason'] for e in proof['denials'] if e['tool'] == 'run_command'], [
+            'command_shell', 'command_path', 'command_path', 'command_path',
+            'command_not_allowed', 'command_not_allowed', 'command',
+        ])
+
+    def test_edit_command_requires_matching_one_use_receipt(self):
+        for scenario, expected in [
+            ('command_success', [True]),
+            ('command_receipts', [False] * 5 + [True, False, False, True]),
+        ]:
+            with self.subTest(scenario=scenario):
+                code, events, attempted = self._run(scenario, kind='edit')
+                self.assertEqual(code, int(not all(expected)))
+                self.assertTrue(attempted)
+                permissions = [e for e in events if e['type'] == 'permission' and e.get('kind') != 'edit']
+                self.assertEqual([e['allowed'] for e in permissions], expected)
+                proof = next(e for e in events if e['type'] == 'protection')
+                self.assertTrue(proof['paired_invocations'])
+                self.assertEqual(proof['denied_tools'], [])
+                self.assertEqual(proof['allowed_commands'], sum(expected))
+
+    def test_chat_guard_denies_commands_and_accepts_progress(self):
+        code, events, attempted = self._run('command_chat')
+        self.assertEqual(code, 1)
+        self.assertTrue(attempted)
+        proof = next(e for e in events if e['type'] == 'protection')
+        self.assertEqual(proof['denials'], [{'tool': 'run_command', 'reason': 'read_only'}])
+        self.assertEqual(proof['allowed_commands'], 0)
 
     def test_nominal_end_turn_without_guard_is_unknown(self):
         for scenario in ('missing_guard', 'partial_guard'):

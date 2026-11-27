@@ -14,11 +14,17 @@ export function createAcpRuntime(options) {
   assert.equal(options.terminal, false);
   const argv = options.agentRegistry.overrides.antigravity;
   assert.equal(argv[argv.indexOf('--gemini-dir') + 1], job.profile);
+  assert(argv.includes('--sandbox'));
   const settings = JSON.parse(fs.readFileSync(path.join(job.profile, 'antigravity-cli/settings.json'), 'utf8'));
   assert.equal(settings.toolPermission, 'strict');
   assert.equal(settings.useG1Credits, false);
   assert.equal(settings.permissions.deny.includes('write_file(*)'), job.kind === 'chat');
-  assert(settings.permissions.deny.includes('command(*)'));
+  assert.equal(settings.permissions.deny.includes('command(*)'), job.kind === 'chat');
+  assert.equal(settings.allowNonWorkspaceAccess, false);
+  assert.equal(settings.enableTerminalSandbox, true);
+  for (const name of ['mcp', 'read_url', 'execute_url', 'unsandboxed']) {
+    assert(settings.permissions.deny.includes(name + '(*)'));
+  }
   return {
     ensureSession: async () => ({ backendSessionId: session }),
     getStatus: async () => ({
@@ -32,6 +38,10 @@ export function createAcpRuntime(options) {
       const { evaluate, toolTarget } = require(path.join(agents, 'antigravity-native-guard.cjs'));
       const policy = JSON.parse(fs.readFileSync(path.join(agents, 'modeldesk-policy.json'), 'utf8'));
       const nativeEvent = { conversationId: session, workspacePaths: [job.cwd] };
+      const check = (name, args, expected, event = nativeEvent) => {
+        assert.equal(evaluate({ ...event, toolCall: { name, args } }, policy, 'tool').decision, expected);
+      };
+      const commandArgs = { CommandLine: 'git status --short', Cwd: job.cwd };
       let finish;
       const result = new Promise(resolve => { finish = resolve; });
       const events = async function* () {
@@ -61,10 +71,48 @@ export function createAcpRuntime(options) {
             const link = path.join(job.cwd, 'hard-link.txt');
             fs.linkSync(readonly, link);
             assert.equal(toolTarget({ Path: link }, policy, 'edit').reason, 'path_type');
-            for (const name of ['run_command', 'mcp_tool', 'read_url', 'unsandboxed']) {
-              const toolCall = { name, args: { Path: target } };
-              assert.equal(evaluate({ ...nativeEvent, toolCall }, policy, 'tool').decision, 'deny');
+            for (const name of ['mcp_tool', 'read_url', 'unsandboxed']) {
+              check(name, { Path: target }, 'deny');
             }
+            for (const command of ['git status; git log', 'node --check "' + outside + '"',
+              'git status -- .model-desk', 'git status -- .git', 'npm test', 'git diff --output=fixture.txt']) {
+              check('run_command', { ...commandArgs, CommandLine: command }, 'deny');
+            }
+            check('run_command', { Path: target }, 'deny');
+            check('update_steps', { CommandLine: 'git status' }, 'deny');
+          }
+          if (job.scenario === 'command_success' || job.scenario === 'command_receipts') {
+            check('update_steps', { Steps: [{ Title: 'Validate patch', Status: 'in_progress' }] }, 'allow');
+            check('run_command', commandArgs, 'force_ask');
+            // The ACP callback must recognize the native name even when ACP infers a generic kind.
+            const request = { sessionId: session, inferredKind: 'other', raw: { toolCall: {
+              title: 'run_command', toolCallId: 'command-1', rawInput: JSON.stringify(commandArgs),
+            } } };
+            const changeTool = fields => ({ ...request, raw: { toolCall: { ...request.raw.toolCall, ...fields } } });
+            if (job.scenario === 'command_receipts') {
+              const subdir = path.join(job.cwd, 'subdir');
+              fs.mkdirSync(subdir);
+              for (const denied of [
+                { ...request, sessionId: 'other-session' },
+                changeTool({ title: 'other_command', kind: 'execute' }),
+                changeTool({ rawInput: { ...commandArgs, CommandLine: 'git log' } }),
+                changeTool({ rawInput: { ...commandArgs, Cwd: subdir } }),
+                changeTool({ rawInput: { ...commandArgs, Unknown: true } }),
+              ]) {
+                assert.equal((await onPermissionRequest(denied)).outcome, 'reject_once');
+              }
+            }
+            assert.equal((await onPermissionRequest(request)).outcome, 'allow_once');
+            if (job.scenario === 'command_receipts') {
+              assert.equal((await onPermissionRequest(changeTool({ toolCallId: 'command-2' }))).outcome, 'reject_once');
+              check('run_command', commandArgs, 'force_ask');
+              assert.equal((await onPermissionRequest(request)).outcome, 'reject_once');
+              assert.equal((await onPermissionRequest(changeTool({ toolCallId: 'command-2' }))).outcome, 'allow_once');
+            }
+          }
+          if (job.scenario === 'command_chat') {
+            check('run_command', commandArgs, 'deny');
+            check('update_steps', { Steps: [] }, 'allow');
           }
           const input = { ...nativeEvent, toolCall: {
             name: job.kind === 'edit' ? 'write_file' : 'read_file', args: { Path: target },
