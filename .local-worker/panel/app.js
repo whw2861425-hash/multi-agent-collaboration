@@ -7,8 +7,29 @@ let zcodeSetupDraft = null;
 let zcodeModelDraft = null;
 let zcodeReasoningDraft = null;
 let antigravityModelDraft = null;
+let codexModelDraft = '';
+let codexNameDraft = '';
+let lastEndpointConnectionsKey = '';
 let codexUsagePending = false;
 const nativeAccounts = ['workbuddy','zcode','codex','antigravity'];
+const multiModelNative = ['codex','antigravity'];
+
+function codexVerificationInfo(model){
+  const v=model?.account_verification;
+  if(v?.verified===true&&v?.state==='verified')return {verified:true,label:v.label||'账户已验证',note:v.note||'已由真实 Codex 任务完成终态核实。',verifiedAt:v.verified_at||''};
+  return {verified:false,label:v?.label||'账户未验证',note:v?.note||'仅按用户输入登记；本地 CLI 登录与预检不证明当前 ChatGPT 账户可调用此模型。',verifiedAt:''};
+}
+function endpointAutoCandidates(endpoint){
+  if(Array.isArray(endpoint?.auto_candidates))return endpoint.auto_candidates;
+  const enabled=(endpoint?.models||[]).filter(m=>m.enabled);
+  if(Array.isArray(endpoint?.auto_models))return enabled.filter(m=>endpoint.auto_models.includes(m.id));
+  if(endpoint?.current_model)return enabled.filter(m=>m.id===endpoint.current_model);
+  return enabled;
+}
+function endpointDisplayLabel(model){
+  if(!model)return '';
+  return (model.name||'').replace(/^(?:WorkBuddy|ZCode|Codex|Antigravity)\s*·\s*/,'')||model.model||model.id;
+}
 
 function endpointModelAction(model,action,label){
   return `<button type="button" class="text-button" data-model-action="${action}" data-id="${escapeText(model.id)}">${label}</button>`;
@@ -84,17 +105,59 @@ function renderNativeSettings(endpoint,model){
     ${model?.id&&model.id!==state.default_model?endpointModelAction(model,'default','设为手动默认'):''}`;
 }
 
+function renderMultiNativeModelRows(endpoint,catalogIds=null){
+  const group=endpoint.models||[],disabled=endpointSaving||endpoint.readable===false;
+  const autoIds=new Set(endpointAutoCandidates(endpoint).map(m=>m.id));
+  if(!group.length)return `<p class="field-hint">${endpoint.id==='codex'?'尚未登记 Codex 模型；请在上方输入明确模型 ID（如 Sol、Astra、gpt-5.4）登记。':'尚未登记 Antigravity 模型；请先点击“读取原生模型”，再从真实目录登记一个或多个型号。'}</p>`;
+  return `<div class="endpoint-models" data-multi-native-list="${endpoint.id}">${group.map(m=>{
+    const isCurrent=endpoint.current_model===m.id,isAuto=autoIds.has(m.id);
+    const ver=endpoint.id==='codex'?codexVerificationInfo(m):null;
+    const missingCatalog=catalogIds&&catalogIds.size>0&&!catalogIds.has(m.model);
+    const statusParts=[
+      ver?`<span title="${escapeText(ver.note)}">${badge(ver.verified?'online':'unknown',ver.label)}</span>`:'',
+      isCurrent?badge('completed','当前模型'):'',
+      isAuto?badge('queued','自动候选'):'',
+      m.id===state.default_model?'<span class="default-badge">手动默认</span>':'',
+      m.enabled?'':badge('cancelled','已停用'),
+    ].filter(Boolean).join('');
+    return `<div class="endpoint-model-row" data-registered-model="${escapeText(m.id)}"><div><strong>${escapeText(m.name)}</strong> <code>${escapeText(m.model)}</code><div>${statusParts}</div>${ver?`<span class="subtle">${escapeText(ver.verified&&ver.verifiedAt?'已核实 · '+clock(ver.verifiedAt):'未验证账户可用性 · 首次真实任务完成后更新')}</span>`:''}${missingCatalog?'<span class="subtle">未在最新目录中出现（保留已登记项，不会自动删除）</span>':''}</div><div class="endpoint-model-actions"><label class="subtle"><input type="checkbox" data-endpoint-auto-model="${endpoint.id}" data-model-id="${escapeText(m.id)}" ${isAuto?'checked':''} ${disabled||!m.enabled?'disabled':''}>参与自动候选</label>${!isCurrent&&m.enabled?`<button type="button" class="text-button" data-endpoint-set-current="${endpoint.id}" data-model-id="${escapeText(m.id)}" ${disabled?'disabled':''}>设为当前模型</button>`:''}<button type="button" class="text-button" data-native-toggle-enabled="${endpoint.id}" data-model-id="${escapeText(m.id)}" data-model-code="${escapeText(m.model)}" data-next-enabled="${m.enabled?'false':'true'}" ${disabled?'disabled':''}>${m.enabled?'停用':'启用'}</button>${m.id!==state.default_model&&m.enabled?endpointModelAction(m,'default','设为手动默认'):''}${endpointModelAction(m,'delete','移除模型')}</div></div>`;
+  }).join('')}</div>`;
+}
+
+function renderCodexSettings(endpoint){
+  const disabled=endpointSaving||endpoint.readable===false;
+  const hasCurrent=Boolean(endpoint.current_model&&(endpoint.models||[]).some(m=>m.id===endpoint.current_model&&m.enabled));
+  return `<form data-codex-selection>
+    <label>登记 Codex 模型 ID<input name="native_model" value="${escapeText(codexModelDraft)}" maxlength="70" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="例如：Sol、Astra、gpt-5.4" required ${disabled?'disabled':''}></label>
+    <label>显示名称 <span class="optional">可选</span><input name="model_name" value="${escapeText(codexNameDraft)}" maxlength="100" placeholder="留空默认 Codex · 模型ID" ${disabled?'disabled':''}></label>
+    <div class="checkboxes"><label><input type="checkbox" name="auto_candidate" checked ${disabled?'disabled':''}>加入自动候选</label><label><input type="checkbox" name="set_current" ${hasCurrent?'':'checked'} ${disabled?'disabled':''}>同时设为卡片当前模型</label></div>
+    <div class="endpoint-settings-actions"><button type="submit" class="button secondary" ${disabled?'disabled':''}>登记模型</button></div>
+    </form>
+    <p class="field-hint">可同时保存多个明确输入的 Codex 模型（如 Sol、Astra、gpt-5.4），供同一时期分别手动派发和参与自动候选，无需每次切换卡片当前模型。新登记模型默认标为“账户未验证”：本地 CLI 登录与预检不证明当前 ChatGPT 账户可用该模型，仅在真实任务成功返回完成终态后更新为“账户已验证”。账号共享额度见执行端卡片，逐任务费用未知。</p>
+    ${endpoint.selection_error?`<p class="form-error">${escapeText(endpoint.selection_error)}</p>`:''}
+    ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
+    ${renderMultiNativeModelRows(endpoint)}
+    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}`;
+}
+
 function renderAntigravitySettings(endpoint){
   const models=endpoint.runtime?.models||[];
-  const selected=antigravityModelDraft??endpoint.model?.model??'';
+  const registeredCodes=new Set((endpoint.models||[]).map(m=>m.model));
+  const catalogIds=new Set(models.map(m=>m.modelId));
+  const preferred=models.find(m=>!registeredCodes.has(m.modelId))?.modelId??endpoint.model?.model??models[0]?.modelId??'';
+  const selected=(antigravityModelDraft&&catalogIds.has(antigravityModelDraft))?antigravityModelDraft:preferred;
   const disabled=endpointSaving||endpoint.readable===false;
-  const options=models.map(({modelId,name})=>`<option value="${escapeText(modelId)}" ${modelId===selected?'selected':''}>${escapeText(name)} · ${escapeText(modelId)}</option>`).join('');
+  const hasCurrent=Boolean(endpoint.current_model&&(endpoint.models||[]).some(m=>m.id===endpoint.current_model&&m.enabled));
+  const options=models.map(({modelId,name})=>`<option value="${escapeText(modelId)}" ${modelId===selected?'selected':''}>${escapeText(name)} · ${escapeText(modelId)}${registeredCodes.has(modelId)?'（已登记）':''}</option>`).join('');
   return `<form data-native-selection="antigravity">
-    <label>Antigravity 原生模型<select name="native_model" data-antigravity-model required ${disabled||!models.length?'disabled':''}>${options||'<option value="">请先读取原生模型</option>'}</select></label>
-    <div class="endpoint-settings-actions"><button type="button" class="button secondary" data-native-refresh="antigravity" ${disabled?'disabled':''}>读取原生模型</button><button type="submit" class="button secondary" ${disabled||!models.length?'disabled':''}>保存模型选择</button></div>
-    </form><p class="field-hint">使用 Google 登录账户。读取目录只创建空会话。只读任务读取指定文件，编辑任务在独立 Git 工作区运行。逐任务费用未知。</p>
-    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}
-    ${endpoint.model?.id&&endpoint.model.id!==state.default_model?endpointModelAction(endpoint.model,'default','设为手动默认'):''}`;
+    <label>从真实目录登记 Antigravity 原生模型<select name="native_model" data-antigravity-model required ${disabled||!models.length?'disabled':''}>${options||'<option value="">请先读取原生模型</option>'}</select></label>
+    <div class="checkboxes"><label><input type="checkbox" name="auto_candidate" checked ${disabled||!models.length?'disabled':''}>加入自动候选</label><label><input type="checkbox" name="set_current" ${hasCurrent?'':'checked'} ${disabled||!models.length?'disabled':''}>同时设为卡片当前模型</label></div>
+    <div class="endpoint-settings-actions"><button type="button" class="button secondary" data-native-refresh="antigravity" ${disabled?'disabled':''}>${models.length?'刷新原生模型目录':'读取原生模型'}</button><button type="submit" class="button secondary" ${disabled||!models.length?'disabled':''}>登记所选模型</button></div>
+    </form><p class="field-hint">型号列表完全来自本机 Antigravity CLI 真实目录（如 Gemini 与 Claude 系列），不硬编码账号能力。可同时保存多个已登记模型，分别手动派发和参与自动候选，无需每次切换当前模型。读取目录只创建空会话；只读任务读取指定文件，编辑任务在独立 Git 工作区运行。逐任务费用未知。</p>
+    ${endpoint.selection_error?`<p class="form-error">${escapeText(endpoint.selection_error)}</p>`:''}
+    ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
+    ${renderMultiNativeModelRows(endpoint,catalogIds)}
+    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}`;
 }
 
 function renderAntigravityWallet(){
@@ -133,16 +196,26 @@ function renderEndpointCards(){
     if(endpoint.selection_error)status=badge('failed','模型选择需修正');
     const diagnostic=endpoint.diagnostic;
     if(diagnostic?.schema===1)status=badge(diagnostic.code==='endpoint_disabled'?'cancelled':diagnostic.precheck_passed&&diagnostic.code!=='auto_connect_pending'?'online':'unknown',diagnostic.label||'就绪状态待核对');
-    const name=native?(model?.name?.replace(/^(?:WorkBuddy|ZCode|Codex|Antigravity)\s*·\s*/,'')||'尚未选择原生模型'):model?.name||(group.length?'按任务选择':'尚未配置模型');
-
-    const modelCode=model?.model||`${group.length} 个已配置模型`;
+    const isMultiNative=multiModelNative.includes(endpoint.id);
+    const autoList=endpointAutoCandidates(endpoint);
+    const name=native?(endpointDisplayLabel(model)||(isMultiNative&&group.length?'未指定当前模型':'尚未选择原生模型')):model?.name||(group.length?'按任务选择':'尚未配置模型');
+    const modelCode=model?.model?`${model.model}${endpoint.id==='codex'?' · '+codexVerificationInfo(model).label:''}`:`${group.length} 个已配置模型`;
+    const autoIdentitySummary=autoList.length
+      ?autoList.map(m=>{
+        const label=endpointDisplayLabel(m);
+        const ident=label&&label!==m.model?`${label} (${m.model})`:m.model;
+        return endpoint.id==='codex'?`${ident}·${codexVerificationInfo(m).verified?'已验证':'未验证'}`:ident;
+      }).join('、')
+      :(group.length?'未勾选（仅手动派发）':'尚未登记模型');
+    const autoTitle=autoList.map(m=>`${m.name} [${m.model}]${endpoint.id==='codex'?' · '+codexVerificationInfo(m).label:''}`).join('；');
     const wallet=renderEndpointWallet(endpoint);
     return `<article class="endpoint-card ${model?.billing?'billing-model':''} ${endpoint.enabled?'':'endpoint-disabled'}" data-endpoint-id="${endpoint.id}">
       <div class="endpoint-head"><div class="endpoint-mark" aria-hidden="true">${({pi:'Pi',dsh:'DSH',workbuddy:'WB',zcode:'ZC',codex:'CX',antigravity:'AG'})[endpoint.id]}</div><div><h3>${escapeText(endpoint.name)}</h3><span class="subtle">${endpoint.id==='antigravity'?providerNames.antigravity:native?'登录账户模型 / 原生额度':'API / 本地模型'}</span></div></div>
 
       <div class="endpoint-enable-row"><span class="subtle">${escapeText(runtime.version||'版本未确认')}${runtime.access_mode?' · '+(runtime.access_mode==='full'?'完全访问':'项目范围'):''}</span><button type="button" role="switch" aria-checked="${endpoint.enabled}" aria-label="启用${escapeText(endpoint.name)}" class="endpoint-toggle" data-endpoint-toggle="${endpoint.id}" ${endpointSaving||!data.readable?'disabled':''}><span class="endpoint-switch" aria-hidden="true"></span>${endpoint.enabled?'已启用':'已禁用'}</button></div>
-      <div class="endpoint-current"><span class="label">${native?'指定原生模型':'当前模型 · 自动路由'}</span><strong>${escapeText(name)}</strong><div class="model-code">${escapeText(modelCode)}</div></div>
+      <div class="endpoint-current"><span class="label">${isMultiNative?'当前模型':native?'指定原生模型':'当前模型 · 自动路由'}</span><strong>${escapeText(name)}</strong><div class="model-code">${escapeText(modelCode)}</div>${isMultiNative?`<div class="subtle" data-endpoint-auto-summary="${endpoint.id}" title="${escapeText(autoTitle||autoIdentitySummary)}">自动候选（${autoList.length}/${group.length}）：${escapeText(autoIdentitySummary)}</div>`:''}</div>
       ${wallet}<div class="endpoint-status">${status}<button type="button" class="text-button" data-endpoint-diagnose="${endpoint.id}" aria-haspopup="dialog">查看诊断</button></div>
+      ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
       ${jobs.length?`<p class="field-hint">${jobs.length} 个本项目活动任务 · 当前诊断不改变任务状态</p>`:''}
       <button type="button" class="button secondary endpoint-expand" data-endpoint-expand="${endpoint.id}" aria-haspopup="dialog" aria-controls="endpoint-dialog" aria-expanded="${activeEndpoint===endpoint.id}">参数设置<span aria-hidden="true">↗</span></button>
       </article>`;
@@ -153,12 +226,8 @@ function renderEndpointCards(){
 function endpointConnections(endpoint){
   const data=state.execution_endpoints;
   if(endpoint.id==='zcode')return renderZcodeSettings(endpoint,endpoint.model);
-  if(endpoint.id==='codex')return `<form data-codex-selection>
-    <label>Codex 模型 ID<input name="native_model" value="${escapeText(endpoint.model?.model||'')}"
-      maxlength="70" pattern="[a-z0-9][a-z0-9._-]*" required ${endpointSaving||!data.readable?'disabled':''}></label>
-    <p class="field-hint">填写本机 ChatGPT 账号可用的 Codex 模型 ID。账号共享额度见执行端卡片，逐任务费用未知。</p>
-    <button type="submit" class="button secondary" ${endpointSaving||!data.readable?'disabled':''}>保存模型</button></form>`;
-    if(endpoint.id==='antigravity')return renderAntigravitySettings(endpoint);
+  if(endpoint.id==='codex')return renderCodexSettings(endpoint);
+  if(endpoint.id==='antigravity')return renderAntigravitySettings(endpoint);
   const native=endpoint.id==='workbuddy',model=endpoint.model,group=endpoint.models||[];
   return `        ${native?renderNativeSettings(endpoint,model):`${renderNativeAccess(endpoint)}
         <label>自动路由使用模型<select data-endpoint-model="${endpoint.id}" ${endpointSaving||!data.readable?'disabled':''}><option value="">按任务选择（保留原有路由）</option>${endpoint.current_model&&!group.some(m=>m.id===endpoint.current_model)?`<option selected value="${escapeText(endpoint.current_model)}">已保存模型不可用，请重新选择</option>`:''}${group.map(m=>`<option value="${escapeText(m.id)}" ${endpoint.current_model===m.id?'selected':''} ${m.enabled?'':'disabled'}>${escapeText(m.name)}${m.enabled?'':'（已停用）'}</option>`).join('')}</select></label>
@@ -168,13 +237,19 @@ function endpointConnections(endpoint){
         <div class="endpoint-settings-actions"><button type="button" class="text-button" data-endpoint-add="${endpoint.id}">＋ 添加模型</button><button type="button" class="text-button" data-endpoint-parameters="${endpoint.id}">运行参数</button></div>`}
 `;
 }
-function renderEndpointDialog(){
+function renderEndpointDialog(force=false){
   if(!activeEndpoint)return;
   const row=state.execution_endpoints?.rows.find(e=>e.id===activeEndpoint);
   if(!row)return;
   $('endpoint-dialog-title').textContent=row.name+' · 参数设置';
   $('endpoint-preset-scope').textContent='统一应用于 '+row.name+' 执行端下的所有模型，包括后续添加或切换的模型。';
-  setMarkup($('endpoint-connections'),endpointConnections(row));
+  const connections=$('endpoint-connections');
+  const nextKey=JSON.stringify({row,default_model:state.default_model,saving:endpointSaving});
+  const editingInput=Boolean(connections&&document.activeElement&&connections.contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName||''));
+  if(force||!editingInput||nextKey!==lastEndpointConnectionsKey){
+    lastEndpointConnectionsKey=nextKey;
+    setMarkup(connections,endpointConnections(row));
+  }
   const d=row.diagnostic,proof=d?.schema===1;
   setMarkup($('endpoint-diagnostics'),proof?`<p class="field-hint">只读本地预检 · 不调用模型，不自动修复设置</p><h3>${escapeText(d.label)}</h3><p>${escapeText(d.detail)}</p>
     ${(d.issues||[]).length?`<ul class="endpoint-diagnostic-issues">${d.issues.map(i=>`<li><strong>${escapeText(i.label)}</strong><p>${escapeText(i.detail)}</p><p><b>处理建议：</b>${escapeText(i.next_step)}</p></li>`).join('')}</ul>`:`<p><b>下一步：</b>${escapeText(d.next_step)}</p>`}
@@ -182,6 +257,7 @@ function renderEndpointDialog(){
 }
 function openEndpointDialog(id){
   activeEndpoint=id;
+  lastEndpointConnectionsKey='';
   const row=state.execution_endpoints.rows.find(e=>e.id===id);if(!row)return;
   const values=row.preset||{};
   $('endpoint-tasks').value=(values.preferred_tasks||[]).join('、');
@@ -190,7 +266,7 @@ function openEndpointDialog(id){
   $('endpoint-complexity').value=values.max_task_complexity||'simple';
   $('endpoint-preset-state').textContent=row.preset?'当前使用执行端统一预设。':'尚未保存统一预设，当前沿用各模型的原预设；保存后统一应用下列值。';
   $('endpoint-preset-error').textContent='';
-  setEndpointTab('preset');renderEndpointDialog();
+  setEndpointTab('preset');renderEndpointDialog(true);
   if(!$('endpoint-dialog').open)showDialogModal($('endpoint-dialog'));
   syncEndpointSelection();
 }
@@ -206,25 +282,55 @@ function setEndpointTab(tab){
 
 async function saveEndpoint(id,patch){
   if(endpointSaving)return;
-  endpointSaving=true;renderModels();
-  if(id==='antigravity')renderEndpointDialog();
+  endpointSaving=true;lastEndpointConnectionsKey='';renderModels();
+  if(activeEndpoint===id||id==='antigravity')renderEndpointDialog(true);
   // /api/workflow already exists in resident MCP proxies. Keep its envelope
   // strictly separate from workflow values so loaded Codex panels work too.
-  try{await api('/api/workflow',{endpoint_settings:{id,values:patch}});if(patch.native_setup){if(id==='zcode')zcodeSetupDraft=null;else nativeSetupDraft=null;}if(patch.native_selection){zcodeModelDraft=null;zcodeReasoningDraft=null;}if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity')antigravityModelDraft=null;else nativeModelDraft=null;}toast(patch.refresh_native_usage?'原生额度已刷新；未调用模型生成':patch.connect_native?'原生通道已连接；未调用模型生成':patch.refresh_native_models?'原生模型列表已更新；未调用模型生成':'执行端设置已保存，现有运行任务继续；排队任务启动前检查开关');}
+  try{
+    await api('/api/workflow',{endpoint_settings:{id,values:patch}});
+    if(patch.native_setup){if(id==='zcode')zcodeSetupDraft=null;else nativeSetupDraft=null;}
+    if(patch.native_selection){zcodeModelDraft=null;zcodeReasoningDraft=null;}
+    if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity')antigravityModelDraft=null;else nativeModelDraft=null;}
+    if(patch.register_native_model){if(id==='codex'){codexModelDraft='';codexNameDraft='';}else if(id==='antigravity')antigravityModelDraft=null;}
+    toast(patch.refresh_native_usage?'原生额度已刷新；未调用模型生成':patch.connect_native?'原生通道已连接；未调用模型生成':patch.refresh_native_models?'原生模型列表已更新；未调用模型生成':patch.register_native_model?'原生模型已登记；已有任务保持原模型快照':patch.auto_models!==undefined?'自动候选模型已更新；手动派发与已有任务不受影响':'执行端设置已保存，现有运行任务继续；排队任务启动前检查开关');
+  }
   catch(error){toast(error.message,true);}
-  finally{endpointSaving=false;await refresh();if(id==='antigravity')renderEndpointDialog();}
+  finally{endpointSaving=false;lastEndpointConnectionsKey='';await refresh();if(activeEndpoint===id||id==='antigravity')renderEndpointDialog(true);}
+}
+
+async function toggleNativeModelEnabled(endpointId,modelId,modelCode,nextEnabled){
+  if(endpointSaving)return;
+  endpointSaving=true;lastEndpointConnectionsKey='';renderModels();renderEndpointDialog(true);
+  try{
+    await api(`/api/models/${encodeURIComponent(modelId)}/save`,{provider:endpointId,model:modelCode,enabled:nextEnabled});
+    toast(nextEnabled?'模型已启用':'模型已停用；已有历史记录保留');
+  }catch(error){toast(error.message,true);}
+  finally{endpointSaving=false;lastEndpointConnectionsKey='';await refresh();renderEndpointDialog(true);}
 }
 
 function setupEndpointCards(){
   for(const target of [$('models'),$('endpoint-connections')]){
-  target.addEventListener('input',event=>{const form=event.target.closest('[data-native-setup]');if(form)nativeSetupDraft={home:form.elements.home.value,profile:form.elements.profile.value};});
-  target.addEventListener('input',event=>{const form=event.target.closest('[data-zcode-setup]');if(form)zcodeSetupDraft={home:form.elements.home.value,port:form.elements.port.value,auto_connect:form.elements.auto_connect.checked};if(event.target.hasAttribute('data-zcode-model')){zcodeModelDraft=event.target.value;zcodeReasoningDraft=null;renderEndpointDialog();}if(event.target.hasAttribute('data-zcode-reasoning'))zcodeReasoningDraft=event.target.value;});
+  target.addEventListener('input',event=>{
+    const form=event.target.closest('[data-native-setup]');
+    if(form)nativeSetupDraft={home:form.elements.home.value,profile:form.elements.profile.value};
+    const codexForm=event.target.closest('[data-codex-selection]');
+    if(codexForm){
+      codexModelDraft=codexForm.elements.native_model?.value||'';
+      codexNameDraft=codexForm.elements.model_name?.value||'';
+    }
+  });
+  target.addEventListener('input',event=>{const form=event.target.closest('[data-zcode-setup]');if(form)zcodeSetupDraft={home:form.elements.home.value,port:form.elements.port.value,auto_connect:form.elements.auto_connect.checked};if(event.target.hasAttribute('data-zcode-model')){zcodeModelDraft=event.target.value;zcodeReasoningDraft=null;renderEndpointDialog(true);}if(event.target.hasAttribute('data-zcode-reasoning'))zcodeReasoningDraft=event.target.value;});
   target.addEventListener('submit',event=>{
     if(!event.target.matches('[data-codex-selection]'))return;
     event.preventDefault();
-    saveEndpoint('codex',{native_model:event.target.elements.native_model.value.trim()});
+    const form=event.target;
+    const payload={model:form.elements.native_model.value.trim(),auto_candidate:form.elements.auto_candidate?form.elements.auto_candidate.checked:true};
+    const name=form.elements.model_name?.value.trim();
+    if(name)payload.name=name;
+    if(form.elements.set_current)payload.set_current=form.elements.set_current.checked;
+    saveEndpoint('codex',{register_native_model:payload});
   });
-    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();saveEndpoint(form.dataset.nativeSelection||'workbuddy',{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
+    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();const endpointId=form.dataset.nativeSelection||'workbuddy';if(endpointId==='antigravity'){const payload={model:form.elements.native_model.value,auto_candidate:form.elements.auto_candidate?form.elements.auto_candidate.checked:true};if(form.elements.set_current)payload.set_current=form.elements.set_current.checked;saveEndpoint('antigravity',{register_native_model:payload});return;}saveEndpoint(endpointId,{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
   target.addEventListener('click',event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-codex-usage'))refreshCodexUsage();
@@ -232,13 +338,27 @@ function setupEndpointCards(){
     if(button.hasAttribute('data-zcode-refresh'))saveEndpoint('zcode',{refresh_native_models:true});
     if(button.hasAttribute('data-zcode-connect'))saveEndpoint('zcode',{connect_native:true});
     if(button.hasAttribute('data-native-refresh'))saveEndpoint(button.dataset.nativeRefresh||'workbuddy',{refresh_native_models:true});
+    if(button.dataset.endpointSetCurrent&&button.dataset.modelId)saveEndpoint(button.dataset.endpointSetCurrent,{current_model:button.dataset.modelId});
+    if(button.dataset.nativeToggleEnabled&&button.dataset.modelId)toggleNativeModelEnabled(button.dataset.nativeToggleEnabled,button.dataset.modelId,button.dataset.modelCode||'',button.dataset.nextEnabled==='true');
     if(button.dataset.endpointToggle){const row=state.execution_endpoints?.rows.find(e=>e.id===button.dataset.endpointToggle);if(row)saveEndpoint(row.id,{enabled:!row.enabled});}
     if(button.dataset.endpointExpand)openEndpointDialog(button.dataset.endpointExpand);
     if(button.dataset.endpointDiagnose){openEndpointDialog(button.dataset.endpointDiagnose);setEndpointTab('diagnostics');}
     if(button.dataset.endpointAdd)openModel(null,button.dataset.endpointAdd);
     if(button.dataset.endpointParameters){const id=button.dataset.endpointParameters,row=state.execution_endpoints.rows.find(e=>e.id===id);$('agent-settings-open').onclick();$('agent-settings-agent').value=id;$('agent-settings-model').value=row?.model?.id||row?.models?.[0]?.id||'';renderAgentSettings();}
   });
-  target.addEventListener('change',event=>{if(event.target.hasAttribute('data-native-access')){saveEndpoint(event.target.dataset.accessEndpoint,{access_mode:event.target.value});return;}if(event.target.hasAttribute('data-native-model'))nativeModelDraft=event.target.value;if(event.target.hasAttribute('data-antigravity-model'))antigravityModelDraft=event.target.value;if(event.target.dataset.endpointModel)saveEndpoint(event.target.dataset.endpointModel,{current_model:event.target.value||null});});
+  target.addEventListener('change',event=>{
+    if(event.target.hasAttribute('data-native-access')){saveEndpoint(event.target.dataset.accessEndpoint,{access_mode:event.target.value});return;}
+    if(event.target.hasAttribute('data-native-model'))nativeModelDraft=event.target.value;
+    if(event.target.hasAttribute('data-antigravity-model'))antigravityModelDraft=event.target.value;
+    if(event.target.dataset.endpointAutoModel&&event.target.dataset.modelId){
+      const endpointId=event.target.dataset.endpointAutoModel,modelId=event.target.dataset.modelId;
+      const row=state.execution_endpoints?.rows.find(e=>e.id===endpointId);if(!row)return;
+      const currentIds=endpointAutoCandidates(row).map(m=>m.id);
+      const next=event.target.checked?[...new Set([...currentIds,modelId])]:currentIds.filter(id=>id!==modelId);
+      saveEndpoint(endpointId,{auto_models:next});return;
+    }
+    if(event.target.dataset.endpointModel)saveEndpoint(event.target.dataset.endpointModel,{current_model:event.target.value||null});
+  });
 }
 }
 
@@ -1503,8 +1623,8 @@ function renderThinkingNote(){
 }
 function taskAgentHint(){
   const nativeModel=state.models.find(m=>m.id===$('task-model').value);
-  if($('task-route').value!=='auto'&&nativeModel?.provider==='codex')return `使用 Codex 登录账户 ${nativeModel.model}，每个任务独立运行。工作台记录执行结果，主脑独立验收。`;
-    if($('task-route').value!=='auto'&&nativeModel?.provider==='antigravity')return '使用 Antigravity 登录账户。编辑需要隔离 Git 工作区，可运行文件工具。原生额度用量未返回，费用未知。';
+  if($('task-route').value!=='auto'&&nativeModel?.provider==='codex'){const ver=codexVerificationInfo(nativeModel);return `使用 Codex 登录账户 ${nativeModel.model}（${ver.label}），每个任务独立运行。工作台记录执行结果，主脑独立验收。`;}
+  if($('task-route').value!=='auto'&&nativeModel?.provider==='antigravity')return `使用 Antigravity 登录账户 ${nativeModel.name}（${nativeModel.model}）。编辑需要隔离 Git 工作区，可运行文件工具。原生额度用量未返回，费用未知。`;
   if($('task-route').value!=='auto'&&nativeModel?.provider==='zcode')return `使用 ZCode 登录账户 ${nativeModel.model}；原生文件、搜索与终端自测，主脑独立验收。套餐额度可只读刷新；支持带交接的新会话续接，子代理及原会话直接复用未开放。`;
   if($('task-route').value!=='auto'&&nativeModel?.provider==='workbuddy')return `使用 WorkBuddy 登录账户 ${nativeModel.model}；原生开发工具与终端自测，主脑独立验收。子代理/续接未开放，积分与实际请求数未知。`;
   const control=$('task-engine'),selected=control.value,automatic=$('task-route').value==='auto';
@@ -1708,11 +1828,12 @@ function renderRoutePreview(route, isError=false, fallbackError=''){
   let resolvedMarkup='';
   if(selected&&resolved){
     const providerText=resolved.provider?(providerNames[resolved.provider]||resolved.provider):'';
+    const resolvedVer=resolved.provider==='codex'?codexVerificationInfo({account_verification:resolved.account_verification||matchedModel?.account_verification}):null;
     const costText=data.estimated_cost_cny===null||data.estimated_cost_cny===undefined
       ?'原生账户额度 · 费用未知'
       :`预计 ${money(data.estimated_cost_cny)}`;
     resolvedMarkup=`<div class="rp-grid">
-      <div class="rp-fact"><span class="label">实际解析模型</span><strong>${escapeText(resolved.model_name||resolved.model_id)}</strong>${resolved.model?`<code>${escapeText(resolved.model)}</code>`:''}${providerText?`<small>${escapeText(providerText)}</small>`:''}</div>
+      <div class="rp-fact"><span class="label">实际解析模型</span><strong>${escapeText(resolved.model_name||resolved.model_id)}</strong>${resolved.model?`<code>${escapeText(resolved.model)}</code>`:''}${resolvedVer?badge(resolvedVer.verified?'online':'unknown',resolvedVer.label):''}${providerText?`<small>${escapeText(providerText)}</small>`:''}</div>
       <div class="rp-fact"><span class="label">实际执行 Agent</span><strong>${escapeText(resolved.agent_label||resolved.engine||'未解析')}</strong>${resolved.agent_source_label?`<small>${escapeText(resolved.agent_source_label)}</small>`:''}</div>
       <div class="rp-fact"><span class="label">范围与预测</span><strong>${escapeText(data.model_scope?.label||scopeLabel())}</strong><small>${escapeText(costText)}</small></div>
       ${binding?.note?`<div class="rp-fact"><span class="label">绑定语义</span><strong>${binding.preserved?'保持原绑定':'自动选择'}</strong><small>${escapeText(binding.note)}</small></div>`:''}
@@ -1754,8 +1875,10 @@ function renderRoutePreview(route, isError=false, fallbackError=''){
       const agentText=item.agent_label&&item.agent_label!=='未解析'
         ?`${item.agent_label}${item.agent_source_label?`（${item.agent_source_label}）`:''}`
         :'执行 Agent 未解析';
+      const itemModel=item.model_id?state.models.find(m=>m.id===item.model_id):null;
+      const itemVer=(item.provider||itemModel?.provider)==='codex'?codexVerificationInfo({account_verification:item.account_verification||itemModel?.account_verification}):null;
       return `<li class="rp-candidate ${stateClass}">
-        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}</div>
+        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}</div>
         <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
       </li>`;
     }).join('')}</ul>
@@ -1804,7 +1927,7 @@ function openTask(parent=null) {
   if(!inScope.length){toast(`执行模型范围「${scopeLabel()}」下没有已启用的模型；请在模型范围与预算中调整范围或启用相应模型。`,true);return;}
   continuingTask=parent;
   $('task-engine').innerHTML='<option value="model_default">使用模型默认（推荐）</option>'+Object.entries(registeredAgents()).map(([id,info])=>`<option value="${escapeText(id)}">${escapeText(info.name||id)} · ${id==='workbuddy'?'原生开发工具 / 新会话':'工具与会话'}</option>`).join('')+'<option value="direct">直接询问模型 · 简单咨询</option><option value="aider">Aider · 文件修改</option>';
-  $('task-form').reset();$('task-error').textContent='';$('task-model').innerHTML=enabled.map(m=>`<option value="${escapeText(m.id)}"${modelInScope(m)?'':' disabled'}>${escapeText(m.name)}${modelInScope(m)?'':'（范围外，不可选）'}</option>`).join('');$('task-model').value=parent?.model_id||(inScope.some(m=>m.id===state.default_model)?state.default_model:inScope[0].id);
+  $('task-form').reset();$('task-error').textContent='';$('task-model').innerHTML=enabled.map(m=>{const extra=m.provider==='codex'?` [${m.model} · ${codexVerificationInfo(m).label}]`:m.provider==='antigravity'&&m.model&&!String(m.name||'').includes(m.model)?` [${m.model}]`:'';return `<option value="${escapeText(m.id)}"${modelInScope(m)?'':' disabled'}>${escapeText(m.name)}${escapeText(extra)}${modelInScope(m)?'':'（范围外，不可选）'}</option>`;}).join('');$('task-model').value=parent?.model_id||(inScope.some(m=>m.id===state.default_model)?state.default_model:inScope[0].id);
   $('task-engine').value=parent?.engine||'model_default';$('task-kind').value=parent?.kind||'chat';$('task-project').value=parent?.project||(projectView.mode==='project'?projectView.project:'');$('task-files').value=(parent?.files||[]).join('\n');$('task-title').value=parent?'继续 · '+parent.title:'';
   $('task-route').querySelector('[value="auto"]').disabled=!state.workflow?.enabled;
   $('task-route').value=parent?'manual':state.workflow?.enabled?'auto':'manual';$('task-route').disabled=!!parent;
@@ -1929,7 +2052,7 @@ $('usage-refresh').onclick=async()=>{
   catch(error){toast(error.message,true);}
   finally{button.disabled=false;}
 };
-$('endpoint-dialog').addEventListener('close',()=>{activeEndpoint=null;nativeSetupDraft=null;nativeModelDraft=null;antigravityModelDraft=null;syncEndpointSelection();});
+$('endpoint-dialog').addEventListener('close',()=>{activeEndpoint=null;nativeSetupDraft=null;nativeModelDraft=null;antigravityModelDraft=null;codexModelDraft='';codexNameDraft='';lastEndpointConnectionsKey='';syncEndpointSelection();});
 document.querySelectorAll('[data-endpoint-tab]').forEach(button=>button.onclick=()=>setEndpointTab(button.dataset.endpointTab));
 $('endpoint-preset-form').onsubmit=async event=>{
   event.preventDefault();const id=activeEndpoint,button=event.submitter;if(!id)return;

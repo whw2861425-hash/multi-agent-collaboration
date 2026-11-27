@@ -88,6 +88,18 @@ def _native_models(items):
     return list(models.values())
 
 
+def model_row_id(model_id):
+    if not isinstance(model_id, str) or not re.fullmatch(r'[a-zA-Z0-9._-]{1,128}', model_id) or '..' in model_id:
+        raise ValueError('Antigravity 原生模型标识无效')
+    return 'antigravity-' + hashlib.sha256(model_id.encode()).hexdigest()[:12]
+
+
+def catalog_model(model_id):
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    return next((row for row in catalog()['models'] if row['modelId'] == model_id), None)
+
+
 def availability():
     report = {'engine': 'antigravity', 'name': 'Antigravity', 'ready': False, 'version': None}
     try:
@@ -109,6 +121,13 @@ def availability():
     return report
 
 
+def authorize(settings):
+    if settings.get('paid_allowed') is not True:
+        raise ValueError('未授权使用 Antigravity 原生账户额度')
+    if any(settings.get(key) is not False for key in ('enforce_paid_budget', 'enforce_model_call_limit')):
+        raise ValueError('Antigravity 原生额度无法执行金额或请求数硬上限')
+
+
 def validate_task(body, settings):
     kind = body.get('kind', 'chat')
     if kind not in ('chat', 'edit'):
@@ -120,10 +139,7 @@ def validate_task(body, settings):
         record_protection.validate_files(files, body.get('project'))
     if any(body.get(key) for key in ('test_command', 'reuse_session', 'continue_task', 'request_output_tokens')):
         raise ValueError('Antigravity 只使用新会话，不接受终端自测、旧会话或逐请求输出上限')
-    if settings.get('paid_allowed') is not True:
-        raise ValueError('未授权使用 Antigravity 原生账户额度')
-    if any(settings.get(key) is not False for key in ('enforce_paid_budget', 'enforce_model_call_limit')):
-        raise ValueError('Antigravity 原生额度无法执行金额或请求数硬上限')
+    authorize(settings)
 
 
 def validate_workspace(plan):
@@ -344,6 +360,11 @@ def _run_task(run, state, model):
         if (run / 'cancelled.flag').exists():
             terminal = 'cancelled'
         else:
+            if (state.get('engine') not in (None, 'antigravity')
+                    or model.get('provider') not in (None, 'antigravity')
+                    or (state.get('model') and model.get('model') != state.get('model'))
+                    or (state.get('model_id') and model.get('id') and model.get('id') != state.get('model_id'))):
+                raise ValueError('Antigravity 任务与原生模型身份不匹配')
             settings = workflow_settings.snapshot()
             panel_server.scope_gate(model, settings, task_id=state['id'], engine='antigravity')
             validate_task(state, settings)

@@ -297,6 +297,95 @@ class RoutePreviewTests(RouterBase):
         submit.assert_not_called()
         self.assertFalse((self.project / '.model-desk').exists())
 
+    def test_codex_and_antigravity_multi_model_auto_candidates_and_preview(self):
+        import antigravity_worker
+        import execution_endpoints as ep
+        import execution_engines as engines
+        import panel_server as panel
+
+        native_settings = {**self.on, 'enforce_paid_budget': False, 'enforce_model_call_limit': False}
+        ep.update('codex', {'enabled': True}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, native_settings)
+        ep.update('codex', {'register_native_model': {'model': 'extra', 'auto_candidate': False}}, native_settings)
+
+        registry.write_json(registry.HERE / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512,
+            'status': 'ready',
+            'models': [
+                {'modelId': 'gemini-4-pro', 'name': 'Gemini 4 Pro'},
+                {'modelId': 'claude-opus-5.5', 'name': 'Claude Opus 5.5'},
+            ],
+        })
+        ep.update('antigravity', {'enabled': True}, native_settings)
+        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro'}}, native_settings)['model']
+        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5'}}, native_settings)['model']
+
+        with patch.object(panel.workflow_settings, 'snapshot', return_value=native_settings), \
+             patch.object(engines, 'availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}), \
+             patch.object(panel, 'public_tasks', return_value=[]), \
+             patch.object(panel.EXECUTOR, 'submit') as submit:
+            # Auto preview with both Codex models eligible selects one and marks the other eligible,
+            # while non-auto Codex model is excluded with an explicit endpoint-candidate explanation.
+            codex_auto = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'auto', 'project': str(self.project),
+                'prompt': 'inspect', 'files': [],
+                'routing': {'category': 'analysis', 'complexity': 'medium',
+                            'eligible_model_ids': ['codex-Sol', 'codex-Astra']},
+            })
+            self.assertTrue(codex_auto['selected'])
+            self.assertIn(codex_auto['model_id'], ('codex-Sol', 'codex-Astra'))
+            by_id = {item['model_id']: item for item in codex_auto['candidates']}
+            self.assertTrue(by_id['codex-Sol']['eligible'])
+            self.assertTrue(by_id['codex-Astra']['eligible'])
+            self.assertFalse(by_id['codex-extra']['eligible'])
+            self.assertIn('自动候选', by_id['codex-extra']['reason'])
+            self.assertFalse(by_id['codex-Astra']['account_verification']['verified'])
+            self.assertTrue(any('账户可用性' in w for w in codex_auto['warnings']))
+
+            # Auto preview targeting Astra succeeds without switching card current_model away from Sol.
+            astra_auto = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'auto', 'project': str(self.project),
+                'prompt': 'inspect', 'files': [],
+                'routing': {'category': 'analysis', 'complexity': 'medium',
+                            'eligible_model_ids': ['codex-Astra']},
+            })
+            self.assertEqual(astra_auto['model_id'], 'codex-Astra')
+            self.assertEqual(ep.snapshot()['endpoints']['codex']['current_model'], 'codex-Sol')
+
+            # Manual preview can dispatch non-auto registered Codex model without switching card current_model.
+            extra_manual = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'manual', 'model_id': 'codex-extra',
+                'project': str(self.project), 'prompt': 'inspect', 'files': [],
+            })
+            self.assertTrue(extra_manual['selected'])
+            self.assertEqual(extra_manual['model_id'], 'codex-extra')
+            self.assertEqual(extra_manual['binding']['model_id'], 'codex-extra')
+
+            # Antigravity auto preview evaluates both Gemini and Claude Opus 5.5 without switching current_model.
+            ag_auto = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'auto', 'project': str(self.project),
+                'prompt': 'inspect', 'files': [],
+                'routing': {'category': 'analysis', 'complexity': 'medium',
+                            'eligible_model_ids': [gem['id'], opus['id']]},
+            })
+            self.assertTrue(ag_auto['selected'])
+            ag_by_id = {item['model_id']: item for item in ag_auto['candidates']}
+            self.assertTrue(ag_by_id[gem['id']]['eligible'])
+            self.assertTrue(ag_by_id[opus['id']]['eligible'])
+
+            ag_opus = panel.preview_route({
+                'kind': 'chat', 'route_mode': 'auto', 'project': str(self.project),
+                'prompt': 'inspect', 'files': [],
+                'routing': {'category': 'analysis', 'complexity': 'medium',
+                            'eligible_model_ids': [opus['id']]},
+            })
+            self.assertEqual(ag_opus['model_id'], opus['id'])
+            self.assertEqual(ag_opus['model'], 'claude-opus-5.5')
+            self.assertEqual(ep.snapshot()['endpoints']['antigravity']['current_model'], gem['id'])
+        submit.assert_not_called()
+
 
 class ExecutionScopeRoutingTests(RouterBase):
     """The global execution-model scope is an authoritative router gate."""

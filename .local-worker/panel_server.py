@@ -1854,6 +1854,20 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
             if isinstance(item, dict) and item.get('model_id') == route['model_id']:
                 item['access_mode'] = task_access['access_mode']
                 item['access_mode_label'] = task_access['access_mode_label']
+    model_index = {m.get('id'): m for m in routing_data['models']}
+    if isinstance(route.get('candidates'), list):
+        for item in route['candidates']:
+            source_model = model_index.get(item.get('model_id')) if isinstance(item, dict) else None
+            if source_model and source_model.get('provider') == 'codex' and source_model.get('account_verification'):
+                item['account_verification'] = source_model['account_verification']
+    if selected_model is not None and selected_model.get('provider') == 'codex':
+        verification = selected_model.get('account_verification') or {}
+        if isinstance(route.get('resolved'), dict) and verification:
+            route['resolved']['account_verification'] = verification
+        if verification.get('verified') is not True:
+            route['warnings'] = [*(route.get('warnings') or []),
+                                 'Codex 模型 %s 的当前 ChatGPT 账户可用性尚未经真实任务验证'
+                                 % (selected_model.get('model') or selected_model.get('id') or '')]
     route['binding'] = binding
     route['task_access'] = task_access
     route['note'] = '仅本地路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。'
@@ -3431,9 +3445,11 @@ class Handler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/tasks/([A-Za-z0-9_-]+)/reference", path)
             if match:
                 return self.send_json(reference_handover(match.group(1), body))
-            match = re.fullmatch(r"/api/models/([A-Za-z0-9_-]+)/(save|delete|test|default|balance|thinking|agent-default)", path)
+            match = re.fullmatch(r"/api/models/([A-Za-z0-9_][A-Za-z0-9._-]{0,119})/(save|delete|test|default|balance|thinking|agent-default)", path)
             if match:
                 model_id, action = match.groups()
+                if '..' in model_id:
+                    raise ValueError("模型标识不正确")
                 preference_only = (action == "save" and isinstance(body, dict)
                                    and set(body) == {"default_agent"})
                 if action in {"delete", "save"} and not preference_only and any(t.get("model_id") == model_id and t["status"] in {"queued", "running"} for t in public_tasks()):
@@ -3445,7 +3461,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("模型默认 Agent 需要单独保存，不能混入模型连接或其他参数")
                     return self.send_json(model_agent_defaults.update(model_id, body["default_agent"]))
                 if action == "delete":
+                    existing_model = None
+                    try:
+                        existing_model = registry.get_model(model_id, require_enabled=False)
+                    except ValueError:
+                        pass
                     registry.delete_model(model_id)
+                    if existing_model and existing_model.get('provider') in ('codex', 'antigravity'):
+                        import execution_endpoints
+                        execution_endpoints.on_native_model_deleted(existing_model['provider'], model_id)
                     return self.send_json({"ok": True})
                 if action == "test":
                     return self.send_json(probe_model(model_id))

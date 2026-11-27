@@ -483,6 +483,11 @@ def _candidates(context, payload):
             execution_endpoints.gate(engine, model, settings, controls=endpoint_controls, automatic=True)
         except ValueError as error:
             endpoint_error = str(error)
+        manual_endpoint_error = ''
+        try:
+            execution_endpoints.gate(engine, model, settings, controls=endpoint_controls, automatic=False)
+        except ValueError as error:
+            manual_endpoint_error = str(error)
         selectable = bool(enabled and scope_ok and agent.get('ready') and not endpoint_error)
         native_policy_error = ''
         if model.get('provider') == 'workbuddy':
@@ -495,6 +500,12 @@ def _candidates(context, payload):
             import codex_worker
             try:
                 codex_worker.authorize(settings)
+            except ValueError as error:
+                native_policy_error = str(error)
+        elif engine == 'antigravity':
+            import antigravity_worker
+            try:
+                antigravity_worker.authorize(settings)
             except ValueError as error:
                 native_policy_error = str(error)
         reasons = []
@@ -513,6 +524,10 @@ def _candidates(context, payload):
             'api_key_set': bool(model.get('api_key_set')),
             'engine': engine, 'agent_source': source,
             'endpoint_allowed': not endpoint_error,
+            'auto_candidate': not endpoint_error,
+            'manual_endpoint_allowed': not manual_endpoint_error,
+            'is_current_model': bool(
+                (endpoint_controls['endpoints'].get(engine) or {}).get('current_model') == model.get('id')),
             'agent_label': execution_engines.LABELS.get(engine, engine),
             'agent_ready': bool(agent.get('ready')),
             'agent_message': _text(agent.get('message'), 300),
@@ -538,6 +553,7 @@ def _candidates(context, payload):
             'cost_preference': model.get('cost_preference'),
             'routing_preset': model.get('routing_preset'),
             'identity_state': 'declared',
+            **({'account_verification': model.get('account_verification')} if model.get('provider') == 'codex' else {}),
         })
     default_model = data.get('default_model')
     default_row = next((row for row in rows if row['model_id'] == default_model), None)

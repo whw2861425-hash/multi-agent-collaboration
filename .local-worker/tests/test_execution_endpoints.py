@@ -265,6 +265,201 @@ class EndpointTests(unittest.TestCase):
             self.assertFalse(row['endpoint_allowed'])
             self.assertIn('已禁用', row['selectable_reason'])
 
+    def test_codex_multi_model_registration_verification_and_preserved_defaults(self):
+        import brain_gateway
+        import codex_worker
+
+        self.assertEqual(codex_worker.model_row_id('Sol'), 'codex-Sol')
+        self.assertEqual(codex_worker.model_row_id('Astra'), 'codex-Astra')
+        self.assertEqual(codex_worker.model_row_id('gpt-5.4'), 'codex-gpt-5.4')
+        for bad in ('auto', 'AUTO', '../bad', 'bad slug', '-bad', ''):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                codex_worker.model_row_id(bad)
+
+        ep.update('codex', {'enabled': True}, self.settings)
+        first = ep.update('codex', {'register_native_model': {'model': 'Sol'}}, self.settings)
+        self.assertEqual(first['current_model'], 'codex-Sol')
+        self.assertEqual(first['auto_models'], ['codex-Sol'])
+        self.assertFalse(first['model']['account_verification']['verified'])
+        self.assertEqual(first['model']['account_verification']['state'], 'unverified')
+
+        second = ep.update('codex', {'register_native_model': {'model': 'Astra', 'auto_candidate': True}}, self.settings)
+        self.assertEqual(second['current_model'], 'codex-Sol')
+        self.assertEqual(second['auto_models'], ['codex-Sol', 'codex-Astra'])
+        self.assertFalse(second['model']['account_verification']['verified'])
+
+        third = ep.update('codex', {'register_native_model': {'model': 'gpt-5.4', 'auto_candidate': False}}, self.settings)
+        self.assertEqual(third['current_model'], 'codex-Sol')
+        self.assertEqual(third['auto_models'], ['codex-Sol', 'codex-Astra'])
+
+        # Preserves existing manual default_model and forbids faking verification via upsert/register.
+        self.assertEqual(registry.list_models()['default_model'], 'local')
+        with self.assertRaises(ValueError):
+            registry.upsert_model({'provider': 'codex', 'model': 'Sol',
+                                   'account_verification': {'verified': True, 'state': 'verified'}})
+        with self.assertRaises(ValueError):
+            ep.update('codex', {'register_native_model': {'model': 'Sol', 'verified': True}}, self.settings)
+
+        # Only real execution evidence marks the matching Codex model verified.
+        verified = registry.record_codex_verification('codex-Sol', 'Sol', task_id='t-verify', executor_version='0.171.0-alpha.13.2')
+        self.assertTrue(verified['account_verification']['verified'])
+        self.assertEqual(verified['account_verification']['state'], 'verified')
+        models_by_id = {m['id']: m for m in registry.list_models()['models']}
+        self.assertTrue(models_by_id['codex-Sol']['account_verification']['verified'])
+        self.assertFalse(models_by_id['codex-Astra']['account_verification']['verified'])
+
+        # Both Sol and Astra pass automatic gate; gpt-5.4 is manual-only unless checked.
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True), 'codex')
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Astra'], self.settings, automatic=True), 'codex')
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('codex', models_by_id['codex-gpt-5.4'], self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', models_by_id['codex-gpt-5.4'], self.settings, automatic=False), 'codex')
+
+        # Shared brain candidates expose both auto models + manual-only distinction + honest verification.
+        with patch.object(brain_gateway, '_settings', return_value=self.settings), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}):
+            cand = brain_gateway._candidates(None, {})
+        by_id = {row['model_id']: row for row in cand['models']}
+        self.assertTrue(by_id['codex-Sol']['auto_candidate'])
+        self.assertTrue(by_id['codex-Sol']['dispatch_ready'])
+        self.assertTrue(by_id['codex-Sol']['is_current_model'])
+        self.assertTrue(by_id['codex-Sol']['account_verification']['verified'])
+        self.assertTrue(by_id['codex-Astra']['auto_candidate'])
+        self.assertTrue(by_id['codex-Astra']['dispatch_ready'])
+        self.assertFalse(by_id['codex-Astra']['is_current_model'])
+        self.assertFalse(by_id['codex-Astra']['account_verification']['verified'])
+        self.assertFalse(by_id['codex-gpt-5.4']['auto_candidate'])
+        self.assertTrue(by_id['codex-gpt-5.4']['manual_endpoint_allowed'])
+
+        # Switching current_model keeps the auto_models pool; empty auto_models blocks auto only.
+        ep.update('codex', {'current_model': 'codex-Astra'}, self.settings)
+        self.assertEqual(ep.snapshot()['endpoints']['codex']['auto_models'], ['codex-Sol', 'codex-Astra'])
+        ep.update('codex', {'auto_models': []}, self.settings)
+        with self.assertRaisesRegex(ValueError, '自动候选'):
+            ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=False), 'codex')
+
+    def test_antigravity_multi_model_real_catalog_registration_and_policy(self):
+        import antigravity_worker
+        import brain_gateway
+
+        registry.write_json(self.root / antigravity_worker.CATALOG, {
+            'release': antigravity_worker.CLI_SHA512,
+            'status': 'ready',
+            'models': [
+                {'modelId': 'gemini-4-pro', 'name': 'Gemini 4 Pro'},
+                {'modelId': 'claude-opus-5.5', 'name': 'Claude Opus 5.5'},
+                {'modelId': 'claude-sonnet-5.5', 'name': 'Claude Sonnet 5.5'},
+            ],
+        })
+        ep.update('antigravity', {'enabled': True}, self.settings)
+        with self.assertRaisesRegex(ValueError, '目录'):
+            ep.update('antigravity', {'register_native_model': {'model': 'claude-not-in-catalog'}}, self.settings)
+
+        gem = ep.update('antigravity', {'register_native_model': {'model': 'gemini-4-pro'}}, self.settings)
+        opus = ep.update('antigravity', {'register_native_model': {'model': 'claude-opus-5.5'}}, self.settings)
+        sonnet = ep.update('antigravity', {'register_native_model': {'model': 'claude-sonnet-5.5', 'auto_candidate': False}}, self.settings)
+        gem_id, opus_id, sonnet_id = gem['model']['id'], opus['model']['id'], sonnet['model']['id']
+
+        self.assertEqual(ep.snapshot()['endpoints']['antigravity']['current_model'], gem_id)
+        self.assertEqual(ep.snapshot()['endpoints']['antigravity']['auto_models'], [gem_id, opus_id])
+        self.assertEqual(registry.list_models()['default_model'], 'local')
+
+        rows = ep.public_rows(registry.list_models()['models'], self.settings, {'antigravity': {'ready': True}})
+        ag_row = next(r for r in rows['rows'] if r['id'] == 'antigravity')
+        self.assertTrue(ag_row['supports_multi_native'])
+        self.assertEqual(ag_row['current_model'], gem_id)
+        self.assertEqual(ag_row['auto_candidate_ids'], [gem_id, opus_id])
+        self.assertEqual(len(ag_row['models']), 3)
+
+        # Authorization stays enforced in brain_candidates when hard budget caps are enabled.
+        strict_settings = {**self.settings, 'enforce_paid_budget': True}
+        with patch.object(brain_gateway, '_settings', return_value=strict_settings), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}):
+            blocked = {row['model_id']: row for row in brain_gateway._candidates(None, {})['models']}
+        self.assertFalse(blocked[opus_id]['dispatch_ready'])
+        self.assertIn('硬上限', blocked[opus_id]['authorization_note'])
+
+        with patch.object(brain_gateway, '_settings', return_value=self.settings), \
+             patch.object(engines, 'public_availability', return_value={'ready': True, 'name': 'fixture'}):
+            allowed = {row['model_id']: row for row in brain_gateway._candidates(None, {})['models']}
+        self.assertTrue(allowed[gem_id]['dispatch_ready'])
+        self.assertTrue(allowed[opus_id]['dispatch_ready'])
+        self.assertFalse(allowed[sonnet_id]['auto_candidate'])
+        self.assertTrue(allowed[sonnet_id]['manual_endpoint_allowed'])
+
+    def test_http_dot_model_id_delete_and_legacy_config_compat(self):
+        # Non-multi endpoints refuse auto_models / register_native_model.
+        for endpoint_id in ('pi', 'dsh', 'workbuddy', 'zcode'):
+            with self.subTest(endpoint_id=endpoint_id), self.assertRaises(ValueError):
+                ep.update(endpoint_id, {'auto_models': []}, self.settings)
+
+        # Legacy execution-endpoints.json without auto_models stays single-current-model for auto routing.
+        registry.upsert_model({'provider': 'codex', 'model': 'Sol'})
+        registry.upsert_model({'provider': 'codex', 'model': 'Astra'})
+        legacy_endpoints = ep.defaults()
+        legacy_endpoints['codex'] = {'enabled': True, 'current_model': 'codex-Sol'}
+        registry.write_json(self.root / ep.CONFIG_NAME, {'schema': 1, 'endpoints': legacy_endpoints})
+        models_by_id = {m['id']: m for m in registry.list_models()['models']}
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Sol'], self.settings, automatic=True), 'codex')
+        with self.assertRaisesRegex(ValueError, '当前模型'):
+            ep.gate('codex', models_by_id['codex-Astra'], self.settings, automatic=True)
+        self.assertEqual(ep.gate('codex', models_by_id['codex-Astra'], self.settings, automatic=False), 'codex')
+
+        # HTTP routes support dotted Codex model IDs (e.g. codex-gpt-5.4) and prune cleanly on delete.
+        ep.update('codex', {'register_native_model': {'model': 'gpt-5.4', 'set_current': True}}, self.settings)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), panel.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        opener = build_opener(ProxyHandler({}))
+        headers = {'Content-Type': 'application/json', 'X-Panel-Token': panel.TOKEN}
+        base = f'http://127.0.0.1:{server.server_port}/api/models/codex-gpt-5.4'
+        with patch.object(panel, 'public_tasks', return_value=[]):
+            with opener.open(Request(base + '/save', data=json.dumps({'provider': 'codex', 'model': 'gpt-5.4', 'enabled': False}).encode(), headers=headers)) as resp:
+                self.assertFalse(json.load(resp)['enabled'])
+            with opener.open(Request(base + '/save', data=json.dumps({'provider': 'codex', 'model': 'gpt-5.4', 'enabled': True}).encode(), headers=headers)) as resp:
+                self.assertTrue(json.load(resp)['enabled'])
+            with opener.open(Request(base + '/delete', data=b'{}', headers=headers)) as resp:
+                self.assertTrue(json.load(resp)['ok'])
+        after = ep.snapshot()['endpoints']['codex']
+        self.assertIsNone(after['current_model'])
+        self.assertNotIn('codex-gpt-5.4', after.get('auto_models') or [])
+        self.assertIn('codex-Sol', after.get('auto_models') or [])
+
+    def test_queued_native_snapshot_survives_card_switch_and_worker_rejects_mismatch(self):
+        import antigravity_worker
+
+        ep.update('codex', {'enabled': True}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'Sol'}}, self.settings)
+        ep.update('codex', {'register_native_model': {'model': 'Astra'}}, self.settings)
+        sol = registry.get_model('codex-Sol')
+        # Switch card current_model and remove Sol from auto_models; queued task snapshot still passes scope_gate.
+        ep.update('codex', {'current_model': 'codex-Astra'}, self.settings)
+        ep.update('codex', {'auto_models': ['codex-Astra']}, self.settings)
+        self.assertEqual(panel.scope_gate(sol, self.settings, task_id='queued-sol', engine='codex')['model_id'], 'codex-Sol')
+        # Disabling the endpoint still blocks the queued task.
+        ep.update('codex', {'enabled': False}, self.settings)
+        with self.assertRaisesRegex(ValueError, '已禁用'):
+            panel.scope_gate(sol, self.settings, task_id='queued-sol', engine='codex')
+
+        # Antigravity worker refuses mismatched task snapshot before invoking ACP.
+        run = self.root / 'ag-run'
+        run.mkdir()
+        state = {'id': 'ag-1', 'kind': 'chat', 'engine': 'antigravity', 'model_id': 'antigravity-expected',
+                 'model': 'claude-opus-5.5', 'timeout': 30, 'status': 'running'}
+        registry.write_json(run / 'task.json', state)
+        wrong_model = {'id': 'antigravity-other', 'provider': 'antigravity', 'model': 'gemini-4-pro', 'enabled': True}
+        with patch.object(antigravity_worker, '_drive') as drive, \
+             patch.object(workflow_settings, 'snapshot', return_value=self.settings):
+            code = antigravity_worker.run_task(run, state, wrong_model)
+        self.assertEqual(code, 1)
+        drive.assert_not_called()
+        saved = registry.read_task(run)
+        self.assertEqual(saved['status'], 'failed')
+        self.assertIn('不匹配', saved['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

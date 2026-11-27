@@ -10,9 +10,19 @@ import execution_engines
 import model_registry as registry
 
 IDS = ('pi', 'dsh', *execution_engines.NATIVE_AGENTS)
+MULTI_MODEL_NATIVE = ('codex', 'antigravity')
 LABELS = {**execution_engines.LABELS, 'workbuddy': 'WorkBuddy'}
 CONFIG_NAME = 'execution-endpoints.json'
 PRESET_FIELDS = ('preferred_tasks', 'capability_notes', 'cost_preference', 'max_task_complexity')
+
+
+def _validate_auto_models(value):
+    if value is None:
+        return None
+    if (not isinstance(value, list) or len(value) > 32 or
+            any(not isinstance(item, str) or not item.strip() for item in value)):
+        raise ValueError('执行端自动候选模型配置无效')
+    return list(dict.fromkeys(item.strip() for item in value))
 
 
 def validate_preset(value):
@@ -58,8 +68,9 @@ def snapshot():
         if set(raw['endpoints']) - set(IDS):
             raise ValueError('执行端配置含未知执行端')
         for key, value in raw['endpoints'].items():
+            allowed_keys = {'enabled', 'current_model', 'preset', *({'auto_models'} if key in MULTI_MODEL_NATIVE else ())}
             if (not isinstance(value, dict) or not {'enabled', 'current_model'} <= set(value) or
-                    set(value) - {'enabled', 'current_model', 'preset'}):
+                    set(value) - allowed_keys):
                 raise ValueError('执行端配置字段无效')
             if type(value['enabled']) is not bool or (value['current_model'] is not None and
                     (not isinstance(value['current_model'], str) or not value['current_model'])):
@@ -67,6 +78,8 @@ def snapshot():
             result[key] = dict(value)
             if 'preset' in value:
                 result[key]['preset'] = validate_preset(value['preset'])
+            if 'auto_models' in value:
+                result[key]['auto_models'] = _validate_auto_models(value['auto_models'])
         return {'endpoints': result, 'readable': True, 'error': ''}
     except (OSError, ValueError, TypeError):
         return {'endpoints': {key: {'enabled': False, 'current_model': None} for key in IDS},
@@ -87,22 +100,128 @@ def gate(engine, model, settings, *, controls=None, automatic=False):
     if row and not row['enabled']:
         raise ValueError(LABELS[key] + ' 执行端已禁用；不会切换到其他执行端')
     execution_engines.validate_model(key, model)
-    if automatic and row and row['current_model'] and model.get('id') != row['current_model']:
-        raise ValueError(LABELS[key] + ' 当前模型为 ' + row['current_model'] + '；此模型未选作该执行端的当前模型')
+    if automatic and row:
+        auto_models = row.get('auto_models') if key in MULTI_MODEL_NATIVE else None
+        if auto_models is not None:
+            if not auto_models:
+                raise ValueError(LABELS[key] + ' 未选择参与自动候选的模型；请手动指定或在执行端设置中勾选自动候选')
+            if model.get('id') not in auto_models:
+                raise ValueError(LABELS[key] + ' 自动候选模型为 ' + '、'.join(auto_models) + '；此模型未列入该执行端的自动候选')
+        elif row['current_model'] and model.get('id') != row['current_model']:
+            raise ValueError(LABELS[key] + ' 当前模型为 ' + row['current_model'] + '；此模型未选作该执行端的当前模型')
     return key
 
 
+def on_native_model_deleted(endpoint, model_id):
+    if endpoint not in MULTI_MODEL_NATIVE or not isinstance(model_id, str) or not model_id:
+        return
+    path = Path(registry.HERE) / CONFIG_NAME
+    if not path.exists():
+        return
+    with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
+        old = snapshot()
+        if not old['readable']:
+            return
+        pref = old['endpoints'][endpoint]
+        changed = False
+        if isinstance(pref.get('auto_models'), list):
+            if model_id in pref['auto_models']:
+                pref['auto_models'] = [item for item in pref['auto_models'] if item != model_id]
+                changed = True
+            if pref.get('current_model') == model_id:
+                pref['current_model'] = None
+                changed = True
+        elif pref.get('current_model') == model_id:
+            pref['current_model'] = None
+            remaining = [m for m in registry.list_models()['models'] if m.get('provider') == endpoint]
+            if remaining:
+                # Do not silently widen auto routing to other previously unselected models.
+                pref['auto_models'] = []
+            changed = True
+        if changed:
+            registry.write_json(path, {'schema': 1, 'endpoints': old['endpoints']})
+
+
+def _register_multi_native(endpoint, payload, settings):
+    if not isinstance(payload, dict) or not payload or set(payload) - {'model', 'name', 'set_current', 'auto_candidate'}:
+        raise ValueError(LABELS[endpoint] + ' 原生模型登记参数无效')
+    set_current = payload.get('set_current')
+    if set_current is not None and type(set_current) is not bool:
+        raise ValueError('set_current 需要布尔值')
+    auto_candidate = payload.get('auto_candidate', True)
+    if type(auto_candidate) is not bool:
+        raise ValueError('auto_candidate 需要布尔值')
+    upsert_body = {'provider': endpoint, 'model': payload.get('model')}
+    if payload.get('name'):
+        upsert_body['name'] = payload['name']
+    model = registry.upsert_model(upsert_body)
+    models = registry.list_models()['models']
+    enabled_ids = {m['id'] for m in models if m.get('enabled', True) and associated(m, settings) == endpoint}
+    with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
+        old = snapshot()
+        if not old['readable']:
+            raise ValueError(old['error'])
+        pref = old['endpoints'][endpoint]
+        previous_current = pref.get('current_model')
+        if pref.get('auto_models') is not None:
+            pool = list(pref['auto_models'])
+        elif previous_current and previous_current in enabled_ids:
+            pool = [previous_current]
+        else:
+            pool = []
+        if set_current is True or (set_current is None and (not previous_current or previous_current not in enabled_ids)):
+            pref['current_model'] = model['id']
+        if auto_candidate:
+            if model['id'] not in pool:
+                pool.append(model['id'])
+        else:
+            pool = [item for item in pool if item != model['id']]
+        pref['auto_models'] = list(dict.fromkeys(pool))
+        registry.write_json(Path(registry.HERE) / CONFIG_NAME, {'schema': 1, 'endpoints': old['endpoints']})
+    return {'ok': True, 'endpoint': endpoint, 'model': model, **pref}
+
+
+def _select_multi_native_current(endpoint, native_model, settings):
+    model = registry.upsert_model({'provider': endpoint, 'model': native_model})
+    with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
+        old = snapshot()
+        if not old['readable']:
+            raise ValueError(old['error'])
+        pref = old['endpoints'][endpoint]
+        pref['current_model'] = model['id']
+        if isinstance(pref.get('auto_models'), list) and model['id'] not in pref['auto_models']:
+            pref['auto_models'] = [*pref['auto_models'], model['id']]
+        registry.write_json(Path(registry.HERE) / CONFIG_NAME, {'schema': 1, 'endpoints': old['endpoints']})
+    return {'ok': True, 'endpoint': endpoint, **pref}
+
+
 def update(endpoint, body, settings):
-    if endpoint == 'codex' and isinstance(body, dict) and set(body) == {'native_model'}:
-        model = registry.upsert_model({'provider': 'codex', 'model': body['native_model']})
-        return update(endpoint, {'current_model': model['id']}, settings)
-    if endpoint == 'antigravity' and isinstance(body, dict):
-        if body == {'refresh_native_models': True}:
+    if endpoint in MULTI_MODEL_NATIVE and isinstance(body, dict):
+        if endpoint == 'antigravity' and body == {'refresh_native_models': True}:
             import antigravity_worker
             return antigravity_worker.refresh_catalog()
+        if set(body) == {'register_native_model'}:
+            return _register_multi_native(endpoint, body['register_native_model'], settings)
         if set(body) == {'native_model'}:
-            model = registry.upsert_model({'provider': endpoint, 'model': body['native_model']})
-            return update(endpoint, {'current_model': model['id']}, settings)
+            return _select_multi_native_current(endpoint, body['native_model'], settings)
+        if set(body) == {'auto_models'}:
+            selected = _validate_auto_models(body['auto_models'])
+            if selected is not None:
+                models = registry.list_models()['models']
+                for mid in selected:
+                    model = next((m for m in models if m['id'] == mid), None)
+                    if not model or not model.get('enabled', True) or associated(model, settings) != endpoint:
+                        raise ValueError('自动候选模型必须属于此执行端且已启用')
+            with registry.file_lock(Path(registry.HERE) / 'execution-endpoints.lock'):
+                old = snapshot()
+                if not old['readable']:
+                    raise ValueError(old['error'])
+                if selected is None:
+                    old['endpoints'][endpoint].pop('auto_models', None)
+                else:
+                    old['endpoints'][endpoint]['auto_models'] = selected
+                registry.write_json(Path(registry.HERE) / CONFIG_NAME, {'schema': 1, 'endpoints': old['endpoints']})
+            return {'ok': True, 'endpoint': endpoint, **old['endpoints'][endpoint]}
     if endpoint == 'zcode' and isinstance(body, dict):
         import zcode_worker
         if set(body) == {'access_mode'}:
@@ -196,6 +315,18 @@ def public_rows(models, settings, agents=None, *, controls=None):
         selected = next((m for m in group if m['id'] == pref['current_model']), None)
         # No migration: several legacy models remain eligible until explicitly selected.
         display = selected if pref['current_model'] else enabled_models[0] if len(enabled_models) == 1 else None
+        if key in MULTI_MODEL_NATIVE and pref.get('auto_models') is not None:
+            auto_candidates = [m for m in enabled_models if m['id'] in pref['auto_models']]
+            missing_auto = [mid for mid in pref['auto_models'] if not any(m['id'] == mid for m in group)]
+            disabled_auto = [mid for mid in pref['auto_models']
+                             if any(m['id'] == mid and not m.get('enabled', True) for m in group)]
+            auto_selection_error = (
+                '部分自动候选模型已移除或改属其他执行端，请重新确认' if missing_auto else
+                '部分自动候选模型已停用，请启用或取消勾选' if disabled_auto else '')
+        else:
+            auto_candidates = (([selected] if (selected and selected.get('enabled', True)) else [])
+                               if pref['current_model'] else list(enabled_models))
+            auto_selection_error = ''
         info = dict(agents.get(key, {}))
         if key in ('pi', 'dsh'):
             import endpoint_access
@@ -206,6 +337,11 @@ def public_rows(models, settings, agents=None, *, controls=None):
                 info['readiness']=endpoint_readiness.runtime('access_config_unreadable')
         rows.append({'id': key, 'name': LABELS[key], **pref, 'models': group,
                      'preset': pref.get('preset'),
+                     'supports_multi_native': key in MULTI_MODEL_NATIVE,
+                     'auto_models': pref.get('auto_models') if key in MULTI_MODEL_NATIVE else None,
+                     'auto_candidates': auto_candidates,
+                     'auto_candidate_ids': [m['id'] for m in auto_candidates],
+                     'auto_selection_error': auto_selection_error,
                      'model': display, 'runtime': info, 'ready': bool(info.get('ready')),
                      'readable': controls['readable'], 'error': controls['error'],
                      'selection_error': ('当前模型已移除或改属其他执行端，请重新选择'
