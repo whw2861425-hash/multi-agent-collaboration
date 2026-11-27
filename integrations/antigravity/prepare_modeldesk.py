@@ -1,0 +1,391 @@
+"""Generate a project-scoped Antigravity main-brain mcp_config.json.
+
+This helper validates explicit local absolute paths (including paths with
+spaces) and either prints a standard ``mcpServers`` JSON configuration to
+stdout or exclusively creates one user-specified output file.
+
+It reuses ``brain_mcp_server.py --host antigravity`` and the shared broker
+interfaces.  It never modifies real Antigravity settings, never starts local
+services, never installs plugins, never registers into isolated execution
+workers, and never invents a verified native chat session.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+HOST = "antigravity"
+ROLE = "brain"
+DEFAULT_SERVER_NAME = "model_desk_brain"
+DEFAULT_OWNER = "antigravity-main"
+DEFAULT_LAUNCHER = "antigravity-mcp"
+DEFAULT_PANEL_URL = "http://127.0.0.1:8765"
+SESSION_BINDINGS = ("unknown", "user_bound")
+
+SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+OWNER_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f]{1,128}$")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$")
+URL_LIKE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+FORBIDDEN_PROJECT_PARTS = frozenset({".model-desk"})
+FORBIDDEN_OUTPUT_PARTS = frozenset({".model-desk", ".gemini", ".antigravity"})
+
+
+class ConfigError(ValueError):
+    """A user-facing configuration error; never carries secrets or credentials."""
+
+
+def _has_forbidden_part(path: Path, forbidden: frozenset[str]) -> bool:
+    return any(part.lower() in forbidden for part in path.parts)
+
+
+def _check_absolute_text(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value or not value.strip():
+        raise ConfigError(f"{label} 需要是显式绝对路径")
+    if any(ch in value for ch in "\x00\r\n"):
+        raise ConfigError(f"{label} 不能包含空字符或换行")
+    if "://" in value or URL_LIKE_RE.match(value):
+        raise ConfigError(f"{label} 必须是本机路径，不能是 URL")
+    if not os.path.isabs(value):
+        raise ConfigError(f"{label} 需要是显式绝对路径")
+    if os.name == "nt" and not os.path.splitdrive(value)[0]:
+        raise ConfigError(f"{label} 需要包含明确盘符或 UNC 根，不能沿用当前驱动器")
+    return value
+
+
+def _validate_workbench(value: str) -> tuple[str, str]:
+    text = _check_absolute_text(value, "workbench")
+    if not os.path.isdir(text):
+        raise ConfigError("workbench 目录不存在或不是目录")
+    root = Path(os.path.realpath(text))
+    if not root.is_dir():
+        raise ConfigError("workbench 目录解析后不是目录")
+    if _has_forbidden_part(root, FORBIDDEN_PROJECT_PARTS):
+        raise ConfigError("workbench 不能位于工作台记录目录 .model-desk 中")
+    server = root / ".local-worker" / "brain_mcp_server.py"
+    if not server.is_file():
+        raise ConfigError("workbench 目录下缺少 .local-worker/brain_mcp_server.py")
+    return str(root), str(server.resolve(strict=True))
+
+
+def _validate_python(value: str) -> str:
+    text = _check_absolute_text(value, "python")
+    if not os.path.isfile(text):
+        raise ConfigError("python 指向的可执行文件不存在")
+    # Preserve virtualenv launcher paths instead of dereferencing symlinks.
+    return os.path.normpath(text)
+
+
+def _validate_project(value: str) -> str:
+    text = _check_absolute_text(value, "project")
+    if _has_forbidden_part(Path(text), FORBIDDEN_PROJECT_PARTS):
+        raise ConfigError("project 不能位于工作台记录目录 .model-desk 中")
+    if not os.path.isdir(text):
+        raise ConfigError("project 目录不存在或不是目录")
+    resolved = os.path.realpath(text)
+    if not os.path.isdir(resolved):
+        raise ConfigError("project 目录解析后不是目录")
+    if _has_forbidden_part(Path(resolved), FORBIDDEN_PROJECT_PARTS):
+        raise ConfigError("project 不能通过链接指向工作台记录目录 .model-desk")
+    return resolved
+
+
+def _validate_panel_url(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError("panel_url 需要是本机回环 HTTP 地址")
+    text = value.strip()
+    parsed = urlsplit(text)
+    if parsed.scheme != "http":
+        raise ConfigError("panel_url 只允许 http:// 回环地址")
+    if parsed.username or parsed.password:
+        raise ConfigError("panel_url 不能包含账号或密码")
+    try:
+        host = (parsed.hostname or "").strip("[]").lower()
+        raw_port = parsed.port
+    except ValueError:
+        raise ConfigError("panel_url 端口或格式不正确") from None
+    if host not in LOOPBACK_HOSTS:
+        raise ConfigError("panel_url 只允许 127.0.0.1 / localhost / ::1")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ConfigError("panel_url 只能是主机与端口，不能带路径、查询或片段")
+    port = 80 if raw_port is None else raw_port
+    if not 1 <= port <= 65535:
+        raise ConfigError("panel_url 端口不正确")
+    display_host = f"[{host}]" if ":" in host else host
+    return f"http://{display_host}:{port}"
+
+
+def _validate_session(session_binding: str, session_id: str | None) -> tuple[str, str | None]:
+    if session_binding == "host_verified":
+        raise ConfigError(
+            "当前没有可核实的 Antigravity 原生会话入口，禁止声明 host_verified；"
+            "请使用 unknown 或显式 user_bound"
+        )
+    if session_binding not in SESSION_BINDINGS:
+        raise ConfigError("session_binding 只能是 unknown 或 user_bound")
+    if session_binding == "unknown":
+        if session_id is not None and session_id != "":
+            raise ConfigError("提供 --session-id 时必须显式声明 --session-binding user_bound")
+        return "unknown", None
+    if not isinstance(session_id, str) or not SAFE_ID_RE.fullmatch(session_id):
+        raise ConfigError("user_bound 需要提供合法的显式 --session-id（1-128 位字母、数字或 _.:@+-）")
+    return "user_bound", session_id
+
+
+def _validate_timeout(timeout: int | None) -> int | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 120:
+        raise ConfigError("timeout 需要是 1 到 120 之间的整数秒")
+    return timeout
+
+
+def _validate_output(value: str) -> Path:
+    text = _check_absolute_text(value, "output")
+    path = Path(text)
+    if _has_forbidden_part(path, FORBIDDEN_OUTPUT_PARTS):
+        raise ConfigError("output 不能写入工作台记录目录 .model-desk 或 Antigravity 全局配置目录")
+    parent = path.parent
+    if not parent.is_dir():
+        raise ConfigError("output 的父目录必须已经存在")
+    resolved_parent = parent.resolve(strict=True)
+    if _has_forbidden_part(resolved_parent, FORBIDDEN_OUTPUT_PARTS):
+        raise ConfigError("output 不能通过链接写入 .model-desk 或 Antigravity 全局配置目录")
+    if os.path.lexists(path):
+        raise FileExistsError(f"输出文件已存在，拒绝覆盖：{path}")
+    return path
+
+
+def build_config(
+    *,
+    workbench: str,
+    python: str,
+    project: str,
+    owner: str = DEFAULT_OWNER,
+    server_name: str = DEFAULT_SERVER_NAME,
+    panel_url: str = DEFAULT_PANEL_URL,
+    session_binding: str = "unknown",
+    session_id: str | None = None,
+    launcher: str = DEFAULT_LAUNCHER,
+    timeout: int | None = None,
+) -> dict:
+    """Return a validated Antigravity ``mcp_config.json`` dictionary.
+
+    Performs no file writes, no service startup, no network I/O, and no host
+    profile inspection.  Paths containing spaces are stored as exact string
+    elements in ``command`` and ``args`` without shell quoting.
+    """
+    if not isinstance(server_name, str) or not SERVER_NAME_RE.fullmatch(server_name):
+        raise ConfigError("server_name 需要是 1 到 32 位字母、数字、下划线或连字符")
+    if not isinstance(owner, str) or not OWNER_ID_RE.fullmatch(owner):
+        raise ConfigError("owner 标识格式不正确")
+    if not isinstance(launcher, str) or not SAFE_ID_RE.fullmatch(launcher):
+        raise ConfigError("launcher 标识格式不正确")
+
+    _workbench_root, brain_mcp_server = _validate_workbench(workbench)
+    python_path = _validate_python(python)
+    resolved_project = _validate_project(project)
+    normalized_panel_url = _validate_panel_url(panel_url)
+    binding, bound_session_id = _validate_session(session_binding, session_id)
+    validated_timeout = _validate_timeout(timeout)
+
+    args = [
+        brain_mcp_server,
+        "--project",
+        resolved_project,
+        "--host",
+        HOST,
+        "--owner",
+        owner,
+        "--role",
+        ROLE,
+        "--session-binding",
+        binding,
+    ]
+    if bound_session_id is not None:
+        args.extend(["--session-id", bound_session_id])
+    args.extend(
+        [
+            "--launcher",
+            launcher,
+            "--panel-url",
+            normalized_panel_url,
+        ]
+    )
+    if validated_timeout is not None:
+        args.extend(["--timeout", str(validated_timeout)])
+
+    return {
+        "mcpServers": {
+            server_name: {
+                "command": python_path,
+                "args": args,
+            }
+        }
+    }
+
+
+def write_config(config: dict, output: str) -> dict:
+    """Exclusively create ``output`` with UTF-8 LF JSON; refuse to overwrite."""
+    path = _validate_output(output)
+    payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    descriptor = None
+    created = False
+    try:
+        descriptor = os.open(path, flags, 0o600)
+        created = True
+        with os.fdopen(descriptor, "wb") as stream:
+            descriptor = None
+            stream.write(payload)
+    except FileExistsError:
+        raise
+    except Exception:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+    return {"output": str(path), "bytes": len(payload)}
+
+
+def generate(
+    *,
+    workbench: str,
+    python: str,
+    project: str,
+    output: str | None = None,
+    owner: str = DEFAULT_OWNER,
+    server_name: str = DEFAULT_SERVER_NAME,
+    panel_url: str = DEFAULT_PANEL_URL,
+    session_binding: str = "unknown",
+    session_id: str | None = None,
+    launcher: str = DEFAULT_LAUNCHER,
+    timeout: int | None = None,
+) -> dict:
+    """Validate inputs and return the config or write only the explicit output."""
+    config = build_config(
+        workbench=workbench,
+        python=python,
+        project=project,
+        owner=owner,
+        server_name=server_name,
+        panel_url=panel_url,
+        session_binding=session_binding,
+        session_id=session_id,
+        launcher=launcher,
+        timeout=timeout,
+    )
+    mutations_allowed = session_binding == "user_bound"
+    if output is not None:
+        written = write_config(config, output)
+        return {
+            "ok": True,
+            "output": written["output"],
+            "bytes": written["bytes"],
+            "server_name": server_name,
+            "host": HOST,
+            "session_binding": session_binding,
+            "mutations_allowed": mutations_allowed,
+            "next": (
+                "请先显式启动本机模型工作台，再在目标项目打开原生 Antigravity 并首轮调用 brain_preflight；"
+                "不要把含本机路径的 .agents/mcp_config.json 提交进 Git，本工具未修改真实 Antigravity 设置。"
+            ),
+        }
+    return {
+        "ok": True,
+        "output": None,
+        "server_name": server_name,
+        "host": HOST,
+        "session_binding": session_binding,
+        "mutations_allowed": mutations_allowed,
+        "config": config,
+    }
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description=(
+            "生成项目范围的 Antigravity 主脑 mcp_config.json；"
+            "默认仅将配置输出到标准输出，提供 --output 时只创建该新文件，不覆盖已有文件，"
+            "不修改真实 Antigravity 设置、不启动服务、不安装插件、不注册进隔离 worker。"
+        ),
+    )
+    parser.add_argument("--workbench", required=True, help="显式本机模型工作台根目录的绝对路径")
+    parser.add_argument("--python", required=True, help="显式本机 Python 解释器的绝对路径")
+    parser.add_argument("--project", required=True, help="显式目标项目目录的绝对路径")
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="可选；唯一要创建的输出文件绝对路径（例如 <项目>/.agents/mcp_config.json；不覆盖已有文件）",
+    )
+    parser.add_argument("--owner", default=DEFAULT_OWNER, help="不可变的主脑拥有者标识（默认 antigravity-main）")
+    parser.add_argument("--server-name", default=DEFAULT_SERVER_NAME, help="MCP 服务器键名（默认 model_desk_brain）")
+    parser.add_argument("--panel-url", default=DEFAULT_PANEL_URL, help="已运行本机工作台的回环 HTTP 地址")
+    parser.add_argument(
+        "--session-binding",
+        default="unknown",
+        choices=SESSION_BINDINGS,
+        help="会话责任归属：默认 unknown（变更工具拒绝）；显式 user_bound 须配合 --session-id",
+    )
+    parser.add_argument(
+        "--session-id",
+        default=None,
+        help="显式用户绑定的专用会话标识（仅配合 --session-binding user_bound；不是宿主原生会话核实）",
+    )
+    parser.add_argument("--launcher", default=DEFAULT_LAUNCHER, help="启动入口标识（默认 antigravity-mcp）")
+    parser.add_argument("--timeout", type=int, default=None, help="可选；单次本机 HTTP 超时秒数（1-120）")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    args = parse_args(argv)
+    try:
+        result = generate(
+            workbench=args.workbench,
+            python=args.python,
+            project=args.project,
+            output=args.output,
+            owner=args.owner,
+            server_name=args.server_name,
+            panel_url=args.panel_url,
+            session_binding=args.session_binding,
+            session_id=args.session_id,
+            launcher=args.launcher,
+            timeout=args.timeout,
+        )
+    except FileExistsError as error:
+        print(str(error), file=sys.stderr)
+        return 3
+    except ConfigError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"写入输出失败：{error}", file=sys.stderr)
+        return 1
+    if args.output is None:
+        print(json.dumps(result["config"], ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
