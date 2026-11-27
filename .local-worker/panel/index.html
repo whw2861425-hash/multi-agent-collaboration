@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>模型工作台 · Codex</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/project-map.css"><link rel="stylesheet" href="/execution-result.css"><link rel="stylesheet" href="/task-status.css"><link rel="stylesheet" href="/task-graph.css"><link rel="stylesheet" href="/integration-queue.css">
+  <title>模型工作台</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/project-map.css"><link rel="stylesheet" href="/execution-result.css"><link rel="stylesheet" href="/task-status.css"><link rel="stylesheet" href="/task-graph.css"><link rel="stylesheet" href="/integration-queue.css">
 </head>
 <body>
 <div class="app">
@@ -31,8 +31,8 @@
     </div>
   </section>
   <section id="execution-activity" class="execution-activity" aria-label="全局执行状态" hidden></section>
-  <section id="usage-bar" class="usage-bar" aria-label="GPT Codex 额度"><div class="usage-heading"><strong id="usage-title" title="当前 Codex 登录账号的共享额度，不是 API 余额或当前聊天的 token 数">GPT / Codex 额度</strong><span id="usage-status" class="subtle">正在读取…</span><button id="usage-refresh" class="text-button">刷新</button></div><div id="usage-windows" class="usage-windows"></div><p id="usage-error" class="field-hint" hidden></p><p id="usage-source" class="field-hint usage-source" hidden></p></section>
-  <section class="workflow-bar" aria-label="协作总开关"><div><label class="workflow-switch"><input type="checkbox" id="workflow-toggle" role="switch"><span>多 Agent 协作</span><strong id="workflow-mode">正在读取…</strong></label><p id="workflow-description">关闭时按 Codex 默认方式工作。</p></div><div class="workflow-budget"><span id="budget-summary"></span><span id="workflow-scope-summary" class="subtle" title="全局执行模型范围"></span><button type="button" class="button secondary" id="workflow-settings">预算与权限</button></div><div class="workflow-context"><span id="delegation-stats" hidden></span><span>默认：<strong id="default-name">正在读取…</strong></span><div class="agent-entry" hidden id="model-agent-entry" role="group" aria-label="各模型的默认执行 Agent"><span class="agent-entry-title">模型默认执行 Agent</span><label>模型<select id="agent-entry-model" class="agent-entry-select" aria-label="要设置默认执行 Agent 的模型" title="选择任一已配置模型；只修改这一个模型"></select></label><label>执行 Agent<select id="agent-entry-agent" class="agent-entry-select" aria-label="该模型的默认执行 Agent" title="该模型新任务的默认执行 Agent；本次分派显式指定仍然优先，已有任务保持原 Agent"></select></label><button class="button secondary" id="agent-entry-save" type="button" title="只保存这个模型的默认执行 Agent，不修改模型连接、密钥、参数或全局设置">保存</button><span id="agent-entry-status" class="subtle" role="status">正在读取…</span></div><button class="button secondary" id="agent-settings-open" hidden type="button">各执行 Agent 参数设置</button><span id="agent-state" hidden class="subtle">正在读取执行器…</span><span id="delegation-summary" class="subtle"></span></div><p id="workflow-error" class="form-error" role="alert" hidden></p></section>
+  <section id="usage-bar" class="usage-bar" aria-label="DSH 登录账户余额"><div class="usage-heading"><strong id="usage-title">DSH 登录账户余额</strong><span id="usage-status" class="subtle">正在读取…</span><button type="button" id="usage-refresh" class="text-button">更新显示</button></div><div id="usage-windows" class="usage-windows"></div><p id="usage-error" class="field-hint" hidden></p><p id="usage-source" class="field-hint usage-source" hidden></p></section>
+  <section class="workflow-bar" aria-label="协作总开关"><div><label class="workflow-switch"><input type="checkbox" id="workflow-toggle" role="switch"><span>多 Agent 协作</span><strong id="workflow-mode">正在读取…</strong></label><p id="workflow-description">关闭时仍可手动分派任务。</p></div><div class="workflow-budget"><span id="budget-summary"></span><span id="workflow-scope-summary" class="subtle" title="全局执行模型范围"></span><button type="button" class="button secondary" id="workflow-settings">预算与权限</button></div><div class="workflow-context"><span id="delegation-stats" hidden></span><span>默认：<strong id="default-name">正在读取…</strong></span><div class="agent-entry" hidden id="model-agent-entry" role="group" aria-label="各模型的默认执行 Agent"><span class="agent-entry-title">模型默认执行 Agent</span><label>模型<select id="agent-entry-model" class="agent-entry-select" aria-label="要设置默认执行 Agent 的模型" title="选择任一已配置模型；只修改这一个模型"></select></label><label>执行 Agent<select id="agent-entry-agent" class="agent-entry-select" aria-label="该模型的默认执行 Agent" title="该模型新任务的默认执行 Agent；本次分派显式指定仍然优先，已有任务保持原 Agent"></select></label><button class="button secondary" id="agent-entry-save" type="button" title="只保存这个模型的默认执行 Agent，不修改模型连接、密钥、参数或全局设置">保存</button><span id="agent-entry-status" class="subtle" role="status">正在读取…</span></div><button class="button secondary" id="agent-settings-open" hidden type="button">各执行 Agent 参数设置</button><span id="agent-state" hidden class="subtle">正在读取执行器…</span><span id="delegation-summary" class="subtle"></span></div><p id="workflow-error" class="form-error" role="alert" hidden></p></section>
   <section class="onboarding-guide" id="onboarding-guide" aria-label="新手三步引导" hidden>
     <div class="onboarding-head">
       <div class="onboarding-title-group">
@@ -225,7 +225,7 @@
       <button type="button" class="guide-nav-btn" data-guide-jump="guide-sec-faq">常见问题</button>
     </nav>
     <div class="guide-scroll" id="guide-body">
-      <p id="guide-host-note" class="field-hint guide-host-note">按当前真实行为说明，不自动启动服务或调用模型。</p>
+      <p id="guide-host-note" class="field-hint guide-host-note">从 Codex 或 DSH 打开时，工作台使用相同的页面和项目记录。</p>
       <section class="guide-section" id="guide-sec-quickstart" aria-labelledby="guide-h-quickstart">
         <h3 id="guide-h-quickstart">30 秒上手</h3>
         <ol class="guide-steps">
@@ -245,7 +245,7 @@
         <ul class="guide-list">
           <li><strong>顶部操作栏</strong>：实时同步状态、外观主题与字号、使用说明、任务记录管理、添加模型，以及主操作“＋ 分派任务”。</li>
           <li><strong>项目栏</strong>：切换当前绑定项目，并打开该项目的“项目地图”“任务关系”“集成队列”或“＋ 新建目标”。</li>
-          <li><strong>额度 / 余额条</strong>：Codex 视图显示 GPT / Codex 共享额度；DSH 宿主视图（<code>?host=dsh</code>）显示 DSH 登录账户余额快照。</li>
+          <li><strong>额度 / 余额条</strong>：顶部显示 DSH 登录账户余额。ChatGPT 账号的额度与重置时间可在 Codex 执行端卡片查看。</li>
           <li><strong>协作总开关与预算栏</strong>：控制“多 Agent 协作”总开关（开启后允许自动路由），查看今日按用量计算费用，点击“预算与权限”调整并行上限与限额。</li>
           <li><strong>执行端区与任务动态</strong>：执行端卡片管理各执行器开关、默认模型与就绪诊断；任务动态按状态筛选列表，点击任一任务查看回复、改动文件、可信观测与执行日志。</li>
         </ul>
@@ -287,7 +287,7 @@
         <h3 id="guide-h-dsh">DSH 主脑</h3>
         <ul class="guide-list">
           <li><strong>右侧栏入口前提</strong>：在 DSH 原生聊天里打开右侧“模型工作台”，需要先安装配套的 DSH 主脑插件；点击入口时由插件按需启动或复用同安装目录的工作台，导入插件与发现工具本身不会启动服务。</li>
-          <li><strong>DSH 余额与 API 余额分开看</strong>：从 DSH 入口打开（<code>?host=dsh</code>）时，顶部余额条展示的是 DSH 官方登录账户余额的最近公开快照（约每 2 分钟同步），不是工作台里配置的 DeepSeek API Key 余额，也不等于 Codex 额度。</li>
+          <li><strong>DSH 登录账户余额</strong>：顶部展示官方账户最近同步的余额，DSH 登录后约每 2 分钟更新。DeepSeek API 的账户余额在对应模型的执行端卡片中查看。</li>
           <li><strong>项目绑定与权限隔离</strong>：在项目所属聊天中打开入口后先核对“当前项目”；未选项目时不会借用安装目录。同项目新聊天可只读历史，原会话的验收/整改权限不自动转移。</li>
           <li><strong>等待与唤醒边界</strong>：原聊天保持打开且空闲时，任务完成后自动回来验收；关闭宿主、重启、休眠或跨工作区不保证自动唤醒。</li>
         </ul>
