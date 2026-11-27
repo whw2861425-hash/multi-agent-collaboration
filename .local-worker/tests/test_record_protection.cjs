@@ -394,6 +394,24 @@ test('the plugin refuses to mount with a stale revision or without the guard hoo
   assert.ok(!fs.existsSync(proof));
 });
 
+test('DSH 0.2.2 proves and enforces a guard through structured denials', () => {
+  const proof = path.join(temp, 'structured-guard-proof.json');
+  const tools = fakeTools(true);
+  const oldCheck = tools.guardReason.bind(tools);
+  delete tools.guardReason;
+  tools.checkGuards = (invocation) => {
+    const reason = oldCheck(invocation);
+    return reason === undefined ? undefined : { reason };
+  };
+  const ctx = fakeCtx(tools);
+  plugin(ctx, { root, revision: plugin.selfRevision(), proof });
+  ctx.emit('agent/created', { agent: { id: 'structured-session' } });
+  assert.strictEqual(JSON.parse(fs.readFileSync(proof, 'utf8')).session_id, 'structured-session');
+  const write = { name: 'write', arguments: { file_path: '.model-desk/records.db' } };
+  assert.ok(tools.checkGuards(write).reason.includes(policy.DENY_MARKER));
+  assert.strictEqual(tools.checkGuards({ ...write, name: 'read' }), undefined);
+});
+
 console.log('\n' + checks + '/' + (checks + failures.length) + ' checks passed');
 if (failures.length) {
   for (const failure of failures) console.error('\n' + failure.name + '\n' + (failure.error && failure.error.stack));
