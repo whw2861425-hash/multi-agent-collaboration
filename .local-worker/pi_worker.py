@@ -116,7 +116,8 @@ def prepare(run, state, model, relay):
     except Exception as exc:
         registry.patch_task(run, context_index_error=str(exc)[:300])
     prompt, base = dsh_worker.build_agent_prompt(run, {**state, 'files': execution_names,
-        'readonly_files':task_workspace.execution_files(state,'readonly_files')}, index=index, index_path=index_path, delegate=False)
+        'readonly_files':task_workspace.execution_files(state,'readonly_files')}, index=index, index_path=index_path,
+        delegate=False, context_readable=record != project)
     if record != project:
         prompt += '\n任务在独立工作区执行，所有相对文件路径以此为根：' + str(project) + '。不得修改原项目。'
     prompt = prompt.replace('DSH 工具层', 'Pi 工具层')

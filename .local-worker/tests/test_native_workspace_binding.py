@@ -80,10 +80,11 @@ class NativeWorkspaceTests(unittest.TestCase):
                     patch.object(dsh_worker.preset_runtime,'load',return_value=preset), \
                     patch.object(dsh_worker,'subagent_decision',return_value={'decision':'deny'}), \
                     patch.object(dsh_worker,'build_patch',return_value=rows), \
-                    patch.object(dsh_worker,'build_agent_prompt',return_value=('fixture','fixture')), \
+                    patch.object(dsh_worker,'build_agent_prompt',return_value=('fixture','fixture')) as prompt, \
                     patch.object(module.context_manager,'ensure_index',side_effect=ValueError('no fixture index')) as index:
                 result=prepare(self.run,self.state,model,relay)
             self.assertEqual(index.call_args.args[:2],(self.execution,['a.txt']))
+            self.assertTrue(prompt.call_args.kwargs['context_readable'])
             self.assertEqual(result['project'],self.execution)
             self.assertEqual(set(result['before']),{'a.txt'})
             self.assertEqual(registry.read_task(self.run)['project'],str(self.project))
