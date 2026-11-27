@@ -21,8 +21,8 @@
     },
     {
       "path": ".local-worker/agent-runtime/antigravity-native-guard.cjs",
-      "sha256": "5e2c0d5bda49cd50435e9e9f154e0139d7190454d98ce2802d1451a10e6f4c42",
-      "bytes": 6000
+      "sha256": "19c3cf373127c8ae66f698475e3536e6b14f172db4a789de069fbbbf3841e725",
+      "bytes": 13280
     },
     {
       "path": ".local-worker/agent-runtime/candidates/protected-root-resolution.cjs",
@@ -81,8 +81,8 @@
     },
     {
       "path": ".local-worker/agent-runtime/run-antigravity.mjs",
-      "sha256": "3b91a25295cda8fbdd4e8232170f8416b15cd17a947c6739da7f4f838f0e29cd",
-      "bytes": 10048
+      "sha256": "6a8e90bbf6a498a27637df3c8eb91a1312933e1748e0e1c224b96a47393c9f41",
+      "bytes": 10705
     },
     {
       "path": ".local-worker/agent-runtime/run-dsh.mjs",
@@ -136,8 +136,8 @@
     },
     {
       "path": ".local-worker/antigravity_worker.py",
-      "sha256": "8301bec3b187ab1736cf70d70635b7ec2b01786e4cbc27bfb1c0f8dec79c9c69",
-      "bytes": 20830
+      "sha256": "c5132edcd4b7e494800b349b9165a484e49101ef99e3bbe19671fb6f38d066ef",
+      "bytes": 20832
     },
     {
       "path": ".local-worker/approved_plan.py",
@@ -661,8 +661,8 @@
     },
     {
       "path": ".local-worker/tests/fixtures/antigravity-acpx.mjs",
-      "sha256": "15cfd5818173cd0931166c6071e45784ee2beeb0c9781d858754c6468475b394",
-      "bytes": 6048
+      "sha256": "27daf3346daba8239947b784e197d959c113868c26f162ebe998ecc3760ea9f0",
+      "bytes": 9059
     },
     {
       "path": ".local-worker/tests/goals-progress-checks/check_goals_progress.cjs",
@@ -710,9 +710,14 @@
       "bytes": 6182
     },
     {
+      "path": ".local-worker/tests/test_antigravity_commands.cjs",
+      "sha256": "3085ca97a8eb9997dddea3c89fa8ae5bb7d3e5f9d41bdb4cc3f3d7e9d8ac9e6d",
+      "bytes": 7447
+    },
+    {
       "path": ".local-worker/tests/test_antigravity_worker.py",
-      "sha256": "79646843e35b6f96d8931c936029da74ac269093c6fe6d56fd005d42d63698a5",
-      "bytes": 14864
+      "sha256": "80002c442ee241f9513224fcc3ee2331eb4c3f1a85bd52b73468428a0a317881",
+      "bytes": 16553
     },
     {
       "path": ".local-worker/tests/test_approved_plan.py",
@@ -1551,8 +1556,8 @@
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR.md",
-      "sha256": "6b71b21355915c410f9494645e6b706f498fd25fbd56cf7eb410f3eda1ebe897",
-      "bytes": 16769
+      "sha256": "b9a1775c07ff9911457d4121dd38f1052e4038ca06fc6e0ba21a6da01628eb7e",
+      "bytes": 17381
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR_PLAN.md",
