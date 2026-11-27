@@ -4,6 +4,8 @@
 
 在 DSH 原生聊天里使用主脑协作，请先看 [DSH 安装与使用](DSH_USAGE.md)；安装计划、更新/卸载和异常通知也在该指南中。开发历史及逐次证据另保留在 [DSH 实现记录](DSH_BRAIN_PLUGIN.md)。
 
+在 Antigravity 中接入最小可移植主脑 MCP 入口（支持项目工作区 `.agents/mcp_config.json` 与插件 `mcp_config.json`），请看 [Antigravity 主脑 MCP 接入指引](../integrations/antigravity/README.md) 与配置生成器 `integrations/antigravity/prepare_modeldesk.py`。该入口复用 `brain_mcp_server.py --host antigravity` 与共享 `brain_preflight.user_signal` 首轮说明真实候选；默认 `unknown` 只读并拒绝变更，显式 `user_bound` 按项目与责任约束生效，不修改真实 Antigravity 设置、不自动启动服务、不注册进隔离执行器；原生聊天身份、通知和内联显示尚无实际证据，真实 CLI/GUI 测试另行处理。
+
 ## 界面操作说明（新手）
 
 第一次打开本地面板（`.local-worker/panel`）时，可以随时点击右上角 **「使用说明」** 打开内置指南（含 30 秒上手、界面地图、任务与验收、预算与权限、DSH 主脑、常见问题，各节均可一键跳到对应操作区）。
@@ -102,6 +104,7 @@ Pi 不加载 DSH 预设、扩展、MCP 或子代理授权。
 .\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_model_agent_defaults.py"
 .\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_execution_engines.py"
 .\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_brain_gateway.py"
+.\.local-worker\venv\Scripts\python.exe -m unittest discover -s .local-worker\tests -t .local-worker\tests -p "test_brain_mcp_server.py"
 ```
 
 以上命令均在仓库根目录执行。部分既有集成检查会读取用户安装的 DSH 预设或检查执行器依赖，需先按安装说明配置运行时；缺件时会明确失败，不能把完整回归描述为全部通过。单元与浏览器检查不发送真实推理请求。

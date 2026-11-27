@@ -5,7 +5,10 @@ brain MCP talks real HTTP to the real panel Handler on an ephemeral loopback
 port with a temporary project registry.  Only executor submission is mocked; no
 provider, desktop message, account or native host is touched.
 """
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -56,16 +59,17 @@ class CountingHandler(BaseHTTPRequestHandler):
 class StdioClient:
     """Minimal real JSON-RPC 2.0 client over the MCP process's stdio."""
 
-    def __init__(self, args, timeout=15, *, cwd=None, env=None, registry_home=None):
-        command=[sys.executable,SERVER,*args]
-        if registry_home is not None:
-            # Test-only bootstrap redirects local switch reads into the same
-            # temporary fixture as the mock broker, never the live settings.
-            code=('import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
-                  'import model_registry as r;r.HERE=Path(sys.argv[2]);'
-                  'r.REGISTRY=r.HERE/"models.json";r.RUNS=r.HERE/"runs";'
-                  'import brain_mcp_server as b;b.main(sys.argv[3:])')
-            command=[sys.executable,'-c',code,str(HERE),str(registry_home),*args]
+    def __init__(self, args=(), timeout=15, *, cwd=None, env=None, registry_home=None, command=None):
+        if command is None:
+            command = [sys.executable, SERVER, *args]
+            if registry_home is not None:
+                # Test-only bootstrap redirects local switch reads into the same
+                # temporary fixture as the mock broker, never the live settings.
+                code=('import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
+                      'import model_registry as r;r.HERE=Path(sys.argv[2]);'
+                      'r.REGISTRY=r.HERE/"models.json";r.RUNS=r.HERE/"runs";'
+                      'import brain_mcp_server as b;b.main(sys.argv[3:])')
+                command=[sys.executable,'-c',code,str(HERE),str(registry_home),*args]
         self.proc = subprocess.Popen(
             command, cwd=str(cwd or HERE), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -643,6 +647,442 @@ class EndToEndLoopTests(unittest.TestCase):
         # this fixture covers the pre-existing single-task loop.
         self.assertEqual({entry['name'] for entry in self.client.tool_responses}, set(brain.TOOLS)-{'brain_plan'})
         assert_native_projection(self, self.client.tool_responses)
+
+
+ANTIGRAVITY_PREPARER = HERE.parent / 'integrations' / 'antigravity' / 'prepare_modeldesk.py'
+
+
+def _load_antigravity_preparer():
+    spec = importlib.util.spec_from_file_location('antigravity_prepare_modeldesk', ANTIGRAVITY_PREPARER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AntigravityEntryTests(unittest.TestCase):
+    def setUp(self):
+        self.preparer = _load_antigravity_preparer()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.clients = []
+
+    def tearDown(self):
+        for client in self.clients:
+            client.close()
+        self.tmp.cleanup()
+
+    def _track(self, client):
+        self.clients.append(client)
+        return client
+
+    def test_prepare_supports_spaces_prints_stdout_only_and_writes_explicit_output_exclusively(self):
+        wb = self.root / 'My Workbench 1'
+        server_file = wb / '.local-worker' / 'brain_mcp_server.py'
+        server_file.parent.mkdir(parents=True)
+        server_file.write_text('# fixture\n', encoding='utf-8')
+        py_exe = wb / '.local-worker' / 'venv dir' / 'Scripts' / 'python.exe'
+        py_exe.parent.mkdir(parents=True)
+        py_exe.write_text('fixture\n', encoding='utf-8')
+        proj = self.root / 'My Project App'
+        agents_dir = proj / '.agents'
+        agents_dir.mkdir(parents=True)
+        out_file = agents_dir / 'mcp_config.json'
+
+        before = {path.relative_to(self.root) for path in self.root.rglob('*')}
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+            ])
+        self.assertEqual(code, 0)
+        after = {path.relative_to(self.root) for path in self.root.rglob('*')}
+        self.assertEqual(after, before)
+
+        cfg = json.loads(stdout.getvalue())
+        self.assertEqual(set(cfg.keys()), {'mcpServers'})
+        entry = cfg['mcpServers']['model_desk_brain']
+        self.assertEqual(entry['command'], os.path.normpath(str(py_exe)))
+        args = entry['args']
+        self.assertEqual(args[0], str(server_file.resolve(strict=True)))
+        self.assertIn('--project', args)
+        self.assertEqual(args[args.index('--project') + 1], os.path.realpath(str(proj)))
+        self.assertEqual(args[args.index('--host') + 1], 'antigravity')
+        self.assertEqual(args[args.index('--role') + 1], 'brain')
+        self.assertEqual(args[args.index('--session-binding') + 1], 'unknown')
+        self.assertNotIn('--session-id', args)
+        self.assertNotIn('--allow-service-start', args)
+
+        stdout_file = io.StringIO()
+        with contextlib.redirect_stdout(stdout_file):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--owner', 'agy-owner',
+                '--session-binding', 'user_bound',
+                '--session-id', 'agy-session-1',
+                '--panel-url', 'http://[::1]:8765',
+                '--output', str(out_file),
+            ])
+        self.assertEqual(code, 0)
+        after_write = {path.relative_to(self.root) for path in self.root.rglob('*')}
+        self.assertEqual(after_write - before, {out_file.relative_to(self.root)})
+        summary = json.loads(stdout_file.getvalue())
+        self.assertTrue(summary['ok'])
+        self.assertTrue(summary['mutations_allowed'])
+        self.assertEqual(summary['session_binding'], 'user_bound')
+
+        raw = out_file.read_bytes()
+        self.assertTrue(raw.endswith(b'\n'))
+        self.assertNotIn(b'\r\n', raw)
+        written = json.loads(raw.decode('utf-8'))
+        w_args = written['mcpServers']['model_desk_brain']['args']
+        self.assertEqual(w_args[w_args.index('--session-binding') + 1], 'user_bound')
+        self.assertEqual(w_args[w_args.index('--session-id') + 1], 'agy-session-1')
+        self.assertEqual(w_args[w_args.index('--panel-url') + 1], 'http://[::1]:8765')
+
+        stderr_overwrite = io.StringIO()
+        with contextlib.redirect_stderr(stderr_overwrite):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--output', str(out_file),
+            ])
+        self.assertEqual(code, 3)
+        self.assertIn('拒绝覆盖', stderr_overwrite.getvalue())
+        self.assertEqual(out_file.read_bytes(), raw)
+
+    def test_prepare_rejects_invalid_paths_bindings_and_protected_targets(self):
+        wb = self.root / 'workbench'
+        (wb / '.local-worker').mkdir(parents=True)
+        (wb / '.local-worker' / 'brain_mcp_server.py').write_text('# fixture\n', encoding='utf-8')
+        empty_wb = self.root / 'empty_wb'
+        empty_wb.mkdir()
+        py_exe = self.root / 'python.exe'
+        py_exe.write_text('fixture\n', encoding='utf-8')
+        proj = self.root / 'project'
+        proj.mkdir()
+        records_proj = proj / '.model-desk' / 'inner'
+        records_proj.mkdir(parents=True)
+        gemini_dir = self.root / '.gemini' / 'antigravity-cli'
+        gemini_dir.mkdir(parents=True)
+        antigravity_dir = self.root / '.antigravity'
+        antigravity_dir.mkdir()
+
+        base = {'workbench': str(wb), 'python': str(py_exe), 'project': str(proj)}
+        bad_cases = [
+            {'workbench': 'relative_wb'},
+            {'workbench': str(self.root / 'missing_wb')},
+            {'workbench': str(empty_wb)},
+            {'python': 'python.exe'},
+            {'python': str(self.root / 'missing.exe')},
+            {'python': str(proj)},
+            {'project': 'relative_project'},
+            {'project': str(self.root / 'missing_proj')},
+            {'project': str(py_exe)},
+            {'project': 'http://127.0.0.1/proj'},
+            {'project': str(records_proj)},
+            {'session_binding': 'host_verified', 'session_id': 's1'},
+            {'session_binding': 'user_bound'},
+            {'session_binding': 'user_bound', 'session_id': 'bad session'},
+            {'session_binding': 'unknown', 'session_id': 's1'},
+            {'panel_url': 'https://127.0.0.1:8765'},
+            {'panel_url': 'http://example.com:8765'},
+            {'panel_url': 'http://127.0.0.1:0'},
+            {'panel_url': 'http://127.0.0.1:8765/api'},
+            {'panel_url': 'http://u:p@127.0.0.1:8765'},
+            {'server_name': 'bad name'},
+            {'owner': 'bad owner'},
+            {'timeout': 0},
+            {'timeout': True},
+            {'output': 'relative.json'},
+            {'output': str(self.root / 'missing_parent' / 'mcp_config.json')},
+            {'output': str(records_proj / 'mcp_config.json')},
+            {'output': str(gemini_dir / 'mcp_config.json')},
+            {'output': str(antigravity_dir / 'mcp_config.json')},
+        ]
+        if os.name == 'nt':
+            bad_cases.append({'project': r'\drive-relative-project'})
+        for overrides in bad_cases:
+            params = {**base, **overrides}
+            with self.subTest(overrides=overrides), self.assertRaises(self.preparer.ConfigError):
+                self.preparer.generate(**params)
+
+        partial_out = self.root / 'partial_mcp_config.json'
+        with mock.patch.object(self.preparer.os, 'fdopen', side_effect=OSError('fixture write failure')):
+            with self.assertRaises(OSError):
+                self.preparer.generate(**base, output=str(partial_out))
+        self.assertFalse(partial_out.exists())
+
+        alias = self.root / 'gemini_alias'
+        try:
+            alias.symlink_to(gemini_dir, target_is_directory=True)
+        except OSError:
+            alias = None
+        if alias is not None:
+            with self.assertRaises(self.preparer.ConfigError):
+                self.preparer.generate(**base, output=str(alias / 'mcp_config.json'))
+            self.assertEqual(list(gemini_dir.iterdir()), [])
+
+    def test_generated_config_zero_io_handshake_unknown_and_user_bound_loop(self):
+        spaced_project = self.root / 'my antigravity project'
+        spaced_project.mkdir()
+        other_project = self.root / 'other antigravity project'
+        other_project.mkdir()
+        unrelated_cwd = self.root / 'unrelated cwd'
+        unrelated_cwd.mkdir()
+
+        # 1. Exact generated [command, *args] vector does zero HTTP I/O on initialize/list/describe.
+        CountingHandler.hits = []
+        counting_server = ThreadingHTTPServer(('127.0.0.1', 0), CountingHandler)
+        counting_server.daemon_threads = True
+        counting_thread = threading.Thread(target=counting_server.serve_forever, daemon=True)
+        counting_thread.start()
+        try:
+            counting_url = 'http://127.0.0.1:%d' % counting_server.server_address[1]
+            zero_cfg = self.preparer.build_config(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                panel_url=counting_url,
+            )
+            zero_entry = zero_cfg['mcpServers']['model_desk_brain']
+            direct = self._track(StdioClient(
+                command=[zero_entry['command'], *zero_entry['args']],
+                cwd=unrelated_cwd,
+            ))
+            initialized = direct.initialize()
+            self.assertEqual(initialized['result']['serverInfo']['name'], 'model-desk-brain')
+            tools = {tool['name'] for tool in direct.list_tools()}
+            self.assertEqual(tools, set(brain.TOOLS))
+            self.assertNotIn('brain_wait', tools)
+            self.assertNotIn('brain_wakeup_probe', tools)
+            described = visible_payload(direct.call('brain_describe'))
+            self.assertFalse(described['connected'])
+            self.assertEqual(described['context']['host']['id'], 'antigravity')
+            self.assertEqual(described['context']['role'], 'brain')
+            self.assertEqual(described['context']['project'], str(spaced_project))
+            self.assertEqual(described['context']['session']['binding'], 'unknown')
+            self.assertEqual(described['context']['session']['native']['state'], 'unknown')
+            self.assertFalse(described['context']['mutations_allowed'])
+            self.assertFalse(described['wakeup']['probe_available'])
+            self.assertIsNone(described['wakeup']['wait_tool'])
+            self.assertEqual(CountingHandler.hits, [])
+            direct.close()
+        finally:
+            counting_server.shutdown()
+            counting_server.server_close()
+            counting_thread.join(timeout=5)
+
+        # 2. Missing service refuses preflight clearly and never auto-starts.
+        probe = socket.socket()
+        probe.bind(('127.0.0.1', 0))
+        unused_port = probe.getsockname()[1]
+        probe.close()
+        missing_cfg = self.preparer.build_config(
+            workbench=str(HERE.parent),
+            python=sys.executable,
+            project=str(spaced_project),
+            panel_url='http://127.0.0.1:%d' % unused_port,
+        )
+        missing_entry = missing_cfg['mcpServers']['model_desk_brain']
+        missing_client = self._track(StdioClient(
+            command=[missing_entry['command'], *missing_entry['args']],
+            cwd=unrelated_cwd,
+        ))
+        missing_client.initialize()
+        preflight_missing = missing_client.call('brain_preflight')
+        self.assertTrue(preflight_missing['isError'])
+        self.assertIn('未自动启动服务', text(preflight_missing))
+        missing_client.close()
+
+        # 3. Real mock panel HTTP loop: unknown refuses mutations; user_bound enforces project & session.
+        saved = registry.HERE, registry.REGISTRY, registry.RUNS
+        registry_home = self.root / 'mock_registry'
+        registry_home.mkdir()
+        registry.HERE = registry_home
+        registry.REGISTRY = registry_home / 'models.json'
+        registry.RUNS = registry_home / 'runs'
+        registry.write_json(registry_home / 'workflow.json', {'enabled': True})
+        registry.write_json(registry.REGISTRY, {'default_model': 'mock', 'models': [{
+            'id': 'mock', 'name': 'Mock', 'provider': 'local', 'model': 'mock',
+            'enabled': True, 'max_input_tokens': 32768, 'max_output_tokens': 4096,
+            'preferred_tasks': [], 'max_task_complexity': 'simple',
+        }]})
+        brain_gateway._CAPABILITIES.clear()
+        submitted = []
+        patches = [
+            mock.patch.object(panel.dsh_worker, 'availability',
+                              return_value={'ready': True, 'message': ''}),
+            mock.patch.object(panel.EXECUTOR, 'submit',
+                              side_effect=lambda fn, task_id: submitted.append(task_id)),
+        ]
+        for patch in patches:
+            patch.start()
+        panel_server = ThreadingHTTPServer(('127.0.0.1', 0), panel.Handler)
+        panel_server.daemon_threads = True
+        panel_thread = threading.Thread(target=panel_server.serve_forever, daemon=True)
+        panel_thread.start()
+        try:
+            panel_url = 'http://127.0.0.1:%d' % panel_server.server_address[1]
+
+            # 3a. Default unknown binding: preflight reports real candidates + unavailable signal; mutations refused.
+            unknown_cfg = self.preparer.build_config(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                panel_url=panel_url,
+            )
+            unknown_args = unknown_cfg['mcpServers']['model_desk_brain']['args'][1:]
+            unknown_client = self._track(StdioClient(
+                unknown_args, cwd=unrelated_cwd, registry_home=registry_home,
+            ))
+            unknown_client.initialize()
+            u_pre = visible_payload(unknown_client.call('brain_preflight'))
+            self.assertTrue(u_pre['connected'])
+            self.assertFalse(u_pre['model_called'])
+            self.assertFalse(u_pre['task_dispatched'])
+            self.assertEqual(u_pre['context']['project'], str(spaced_project))
+            self.assertEqual(u_pre['candidates']['models'][0]['model_id'], 'mock')
+            self.assertEqual(u_pre['user_signal']['state'], 'unavailable')
+            self.assertIn('当前会话未取得派发权限', u_pre['user_signal']['text'])
+            self.assertIn(str(spaced_project)[:100], u_pre['user_signal']['text'])
+            u_preview = unknown_client.call('brain_route_preview', {
+                'model_id': 'mock', 'prompt': 'read only check', 'kind': 'chat',
+            })
+            self.assertFalse(u_preview['isError'], text(u_preview))
+            u_dispatch = unknown_client.call('brain_dispatch', {
+                'request_id': 'agy-unknown-dispatch',
+                'prompt': 'must be refused',
+                'kind': 'edit',
+                'files': ['a.py'],
+                'acceptance': ['criterion'],
+            })
+            self.assertTrue(u_dispatch['isError'])
+            self.assertIn('责任归属', text(u_dispatch))
+            self.assertEqual(submitted, [])
+            unknown_client.close()
+
+            # 3b. Explicit user_bound binding: shared preflight signal + dispatch/delivery/review loop.
+            bound_cfg = self.preparer.build_config(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                owner='agy-owner',
+                session_binding='user_bound',
+                session_id='agy-chat-1',
+                panel_url=panel_url,
+            )
+            bound_args = bound_cfg['mcpServers']['model_desk_brain']['args'][1:]
+            bound_client = self._track(StdioClient(
+                bound_args, cwd=unrelated_cwd, registry_home=registry_home,
+            ))
+            bound_client.initialize()
+            b_pre = visible_payload(bound_client.call('brain_preflight'))
+            self.assertEqual(b_pre['context']['project'], str(spaced_project))
+            self.assertEqual(b_pre['user_signal']['state'], 'ready')
+            self.assertEqual(b_pre['user_signal']['show_on'], 'first_user_response_after_preflight')
+            self.assertTrue(b_pre['user_signal']['text'].startswith('🟢 多 Agent 协作已就绪'))
+            self.assertIn('Mock', b_pre['user_signal']['text'])
+            self.assertIn(str(spaced_project)[:100], b_pre['user_signal']['text'])
+            self.assertFalse(b_pre['model_called'])
+            self.assertFalse(b_pre['task_dispatched'])
+
+            dispatched = bound_client.call('brain_dispatch', {
+                'request_id': 'agy-loop-1',
+                'prompt': 'Implement fixture',
+                'kind': 'edit',
+                'model_id': 'mock',
+                'files': ['a.py'],
+                'acceptance': ['criterion one'],
+            })
+            self.assertFalse(dispatched['isError'], text(dispatched))
+            task_id = payload(dispatched)['task']['task_id']
+            self.assertEqual(submitted, [task_id])
+
+            run = registry.task_dir(task_id, str(spaced_project))
+            registry.patch_task(run, status='completed', phase='已完成', ended_at=registry.now())
+            (run / 'answer.txt').write_text('antigravity mock deliverable', encoding='utf-8')
+            policy.record_executor(run, {'completed': True, 'changed_files': ['a.py'],
+                                         'test': {'exit_code': 0, 'output': 'ok'}})
+            import task_finalization
+            task_finalization.settle(run)
+
+            delivery = visible_payload(bound_client.call('brain_delivery', {'task_id': task_id}))
+            self.assertFalse(delivery['accepted'])
+            self.assertEqual(delivery['delivery_state'], 'executor_completed_unaccepted')
+
+            # Different user_bound session in same project: read-only history allowed, mutations refused.
+            peer_cfg = self.preparer.build_config(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                owner='agy-owner',
+                session_binding='user_bound',
+                session_id='agy-chat-2',
+                panel_url=panel_url,
+            )
+            peer_client = self._track(StdioClient(
+                peer_cfg['mcpServers']['model_desk_brain']['args'][1:],
+                cwd=unrelated_cwd,
+                registry_home=registry_home,
+            ))
+            peer_client.initialize()
+            self.assertFalse(peer_client.call('brain_connect')['isError'])
+            peer_status = peer_client.call('brain_status', {'task_id': task_id})
+            self.assertFalse(peer_status['isError'])
+            self.assertEqual(visible_payload(peer_status)['access']['mode'], 'project_read_only')
+            self.assertTrue(peer_client.call('brain_review', {
+                'request_id': 'agy-peer-review',
+                'task_id': task_id,
+                'action': 'block',
+                'notes': 'must be rejected across sessions',
+            })['isError'])
+            peer_client.close()
+
+            # Different project: even read status is refused.
+            foreign_cfg = self.preparer.build_config(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(other_project),
+                owner='agy-owner',
+                session_binding='user_bound',
+                session_id='agy-chat-1',
+                panel_url=panel_url,
+            )
+            foreign_client = self._track(StdioClient(
+                foreign_cfg['mcpServers']['model_desk_brain']['args'][1:],
+                cwd=unrelated_cwd,
+                registry_home=registry_home,
+            ))
+            foreign_client.initialize()
+            self.assertFalse(foreign_client.call('brain_connect')['isError'])
+            self.assertTrue(foreign_client.call('brain_status', {'task_id': task_id})['isError'])
+            foreign_client.close()
+
+            # Original responsibility accepts with independent evidence.
+            accepted = bound_client.call('brain_review', {
+                'request_id': 'agy-accept-1',
+                'task_id': task_id,
+                'action': 'accept',
+                'criteria': [{'id': 'c1', 'status': 'pass',
+                              'evidence': [{'source': 'reviewer_test', 'detail': 'reran check',
+                                            'exit_code': 0}]}],
+            })
+            self.assertFalse(accepted['isError'], text(accepted))
+            self.assertEqual(payload(accepted)['receipt']['summary']['state'], policy.ACCEPTED)
+            bound_client.close()
+        finally:
+            panel_server.shutdown()
+            panel_server.server_close()
+            panel_thread.join(timeout=5)
+            for patch in reversed(patches):
+                patch.stop()
+            brain_gateway._CAPABILITIES.clear()
+            registry.HERE, registry.REGISTRY, registry.RUNS = saved
 
 
 if __name__ == '__main__':

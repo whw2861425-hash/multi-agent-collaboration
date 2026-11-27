@@ -1,5 +1,11 @@
 # 跨主脑功能更新约定
 
+## Antigravity 最小可移植主脑 MCP 入口（2026-11-28 源码候选）
+
+新增项目范围配置生成器 `integrations/antigravity/prepare_modeldesk.py` 与使用指引 [integrations/antigravity/README.md](../integrations/antigravity/README.md)，面向官方 Antigravity（`https://antigravity.google/docs/cli/mcp/`）支持的工作区 `.agents/mcp_config.json` 与插件 `mcp_config.json`。入口直接复用既有 `brain_mcp_server.py --host antigravity` 与公共候选、路由预览、派发、状态、交付、独立验收、整改与计划接口，不新增协议、不启用自动启动服务、不修改真实 Antigravity 全局设置、不安装插件，也不注册进隔离执行器。
+
+生成器校验本机绝对工作台、Python 与项目目录（适用含空格路径），默认输出到标准输出，传入 `--output` 时只创建尚不存在的单一文件并拒绝覆盖已有配置。未显式绑定会话时固定为 `unknown`，变更工具保持拒绝；显式 `--session-binding user_bound --session-id <id>` 时沿用既有项目与责任绑定约束。首轮回复通过共享 `brain_preflight.user_signal` 说明真实候选；尚无可靠原生聊天身份、后台通知/自动唤醒或原生内联工作台显示的实际证据（不暴露 `brain_wait` / `brain_wakeup_probe`）。当前仅覆盖生成器与离线 stdio/HTTP 协议检查，真实 Antigravity CLI/GUI 测试由主脑单独处理，不称 Antigravity 已达到完整原生主脑支持。
+
 ## Codex 作为执行端
 
 DSH 和 Codex 主控共用模型归属、原生额度授权、队列和验收；执行适配器由独立的 Codex CLI 子进程承担。DSH 沿用现有正式主控工具及请求身份，无需安装额外聊天桥。旧常驻后台或旧内联页面需要重新加载源码才能显示新卡片。适配版本、配置入口和实测边界见 [Codex 执行端](EXECUTION_ENDPOINTS.md#codex-执行端)。
@@ -159,7 +165,7 @@ DSH 项目范围使用原生 `workspace-write` 策略并追加工具参数校验
 
 本次验证包括保存与任务快照的离线控制器测试、Codex/DSH 浏览器模拟视图、已安装 Pi/DSH 执行器连接本地模拟提供方的工具测试；不代表消耗真实模型额度的任务验收或两宿主桌面 GUI 人工验收。
 
-通用能力更新必须覆盖全部已支持的主脑；当前为 Codex、DSH。WorkBuddy 尚在适配中，不算已完成支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
+通用能力更新必须覆盖全部已支持的主脑；当前完整主脑宿主为 Codex、DSH。Antigravity 当前仅提供最小可移植项目级 MCP 入口（源码候选），尚未具备可靠原生聊天身份、通知或内联工作台证据，真实 CLI/GUI 待单独验证；WorkBuddy 尚在适配中，均不算已完成完整主脑支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
 
 ## 更新步骤
 
@@ -181,6 +187,7 @@ Codex/DSH 的正式主脑工具同时提供 `brain_finalize`、`brain_integrate`
 |---|---|---|---|
 | Codex | 全局 AGENTS 首次响应调用 `collaboration_status.py --project <受信项目>` | `brain_gateway._candidates` 与通用 `brain_mcp_server._preflight_signal` | CLI/规则安装检查；新聊天原生呈现须人工确认 |
 | DSH | 插件首次响应调用 `brain_preflight`，展示 `user_signal.text` | 同一候选解析与状态生成函数 | 用户已确认 0.2.10 已运行服务下的工作台与状态信号；独立冷启动失败，0.2.11 候选修复 |
+| Antigravity（最小 MCP 入口） | 工作区 `.agents/mcp_config.json` 或插件 `mcp_config.json` 挂载 `brain_mcp_server.py --host antigravity`，首轮调用 `brain_preflight` 展示 `user_signal.text` | 同一候选解析与 `_preflight_signal`（未显式绑定会话时为 `unknown`/`unavailable`，显式 `user_bound` 按真实开关与候选返回） | 仅配置生成器与离线 stdio/HTTP 协议检查；尚无原生聊天身份、通知或内联显示证据，真实 CLI/GUI 待主脑另测 |
 | 后续主脑 | 适配时接入原生首轮触发或全局规则 | 沿用相同数据和状态语义 | 未适配时保持未支持 |
 
 绿色表示本轮预检有明确项目、开关可读且开启、所需责任绑定可用、有当前范围内的可派发候选。灰色表示关闭，黄色表示已连接/本地链路可用但没有可派发候选，红色表示预检失败。开关开启本身不足以显示绿色。
