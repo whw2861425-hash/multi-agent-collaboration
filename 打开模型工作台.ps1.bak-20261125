@@ -1,0 +1,107 @@
+﻿[CmdletBinding()]
+param([switch]$NoBrowser, [ValidateRange(1,65535)][int]$Port = 8765)
+
+$ErrorActionPreference = 'Stop'
+
+function Resolve-ModelDeskPwsh {
+    if ($env:MODEL_DESK_PWSH) {
+        $override = $env:MODEL_DESK_PWSH
+        $overrideName = [IO.Path]::GetFileName($override).ToLowerInvariant()
+        if (-not [IO.Path]::IsPathRooted($override) -or
+            $overrideName -notin @('pwsh', 'pwsh.exe') -or
+            -not (Test-Path -LiteralPath $override -PathType Leaf)) {
+            throw 'MODEL_DESK_PWSH 必须指向已存在的原生 pwsh.exe 绝对路径；未改用其他程序。'
+        }
+        return (Get-Item -LiteralPath $override).FullName
+    }
+
+    $candidates = [Collections.Generic.List[string]]::new()
+    foreach ($variableName in @('ProgramW6432', 'ProgramFiles')) {
+        $basePath = [Environment]::GetEnvironmentVariable($variableName)
+        if ($basePath) {
+            $candidates.Add((Join-Path $basePath 'PowerShell\7\pwsh.exe'))
+        }
+    }
+
+    $pathCommand = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($pathCommand) {
+        $candidates.Add($pathCommand.Source)
+    }
+
+    if ($env:USERPROFILE) {
+        $candidates.Add((Join-Path $env:USERPROFILE 'AppData\Local\Programs\PowerShell\7\pwsh.exe'))
+        $candidates.Add((Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\native\powershell\pwsh.exe'))
+    }
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return (Get-Item -LiteralPath $candidate).FullName
+        }
+    }
+    throw '未找到原生 PowerShell 7；请安装 PowerShell 7，或用 MODEL_DESK_PWSH 指定已有 pwsh.exe。未改用 Windows PowerShell 5.1。'
+}
+
+# Explorer's "Run with PowerShell" and powershell.exe use Windows PowerShell 5.1.
+# Let that host perform only discovery, then restart this same entry point in
+# native PowerShell 7. The panel and all of its implementation stay on pwsh 7.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    try {
+        $nativePwsh = Resolve-ModelDeskPwsh
+        $childArguments = @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-File', $PSCommandPath,
+            '-Port', [string]$Port
+        )
+        if ($NoBrowser) {
+            $childArguments += '-NoBrowser'
+        }
+        & $nativePwsh @childArguments
+        $childExitCode = $LASTEXITCODE
+        if ($null -eq $childExitCode) {
+            $childExitCode = if ($?) { 0 } else { 1 }
+        }
+        exit $childExitCode
+    } catch {
+        $bootstrapFailure = '模型工作台打开失败：' + [Environment]::NewLine + $_.Exception.Message
+        if (-not $NoBrowser) {
+            Add-Type -AssemblyName PresentationFramework
+            [System.Windows.MessageBox]::Show($bootstrapFailure, '模型工作台', 'OK', 'Error') | Out-Null
+        }
+        Write-Error $bootstrapFailure -ErrorAction Continue
+        exit 1
+    }
+}
+
+try {
+    $panelLauncher = Join-Path $PSScriptRoot '启动模型面板.ps1'
+    # Call the PowerShell script in this process. Capturing a nested native pwsh
+    # can leave its output pipe inherited by the long-running background server.
+    & $panelLauncher -Port $Port | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw '面板启动脚本未成功完成。'
+    }
+    $panelRuntimePath = Join-Path $PSScriptRoot '.local-worker\panel-runtime.json'
+    $panelRuntimeRecord = Get-Content -LiteralPath $panelRuntimePath -Raw | ConvertFrom-Json
+    $panelAddress = [uri]$panelRuntimeRecord.url
+    if ($panelAddress.Scheme -ne 'http' -or $panelAddress.Host -ne '127.0.0.1') {
+        throw '面板地址异常，请检查本地服务配置。'
+    }
+    $panelState = Invoke-RestMethod -Uri ($panelAddress.AbsoluteUri.TrimEnd('/') + '/api/state') -NoProxy -TimeoutSec 3
+    if ($panelState.workspace -ne $PSScriptRoot) {
+        throw '当前端口上的服务不是这个模型工作台。'
+    }
+    if (-not $NoBrowser) {
+        Start-Process -FilePath $panelAddress.AbsoluteUri
+    }
+    Write-Output ('模型工作台已就绪：' + $panelAddress.AbsoluteUri)
+} catch {
+    $panelFailure = '模型工作台打开失败：' + [Environment]::NewLine + $_.Exception.Message
+    if (-not $NoBrowser) {
+        Add-Type -AssemblyName PresentationFramework
+        [System.Windows.MessageBox]::Show($panelFailure, '模型工作台', 'OK', 'Error') | Out-Null
+    }
+    Write-Error $panelFailure -ErrorAction Continue
+    exit 1
+}
