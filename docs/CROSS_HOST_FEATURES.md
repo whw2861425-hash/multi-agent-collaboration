@@ -200,7 +200,7 @@ Codex 沿用现有本地 CLI 派发，无需建立 DSH 使用的 broker 会话�
 
 Antigravity App 2.34 及以上通过 MCP Apps 打开固定项目的模型工作台侧栏。侧栏复用工作台界面与受限回环代理，仅提供查看和预览。项目由已加载的插件配置明确指定。需要派发或验收时，由显式 `user_bound` 会话使用现有主脑工具。命令行仍使用原有文本工具。
 
-离线 stdio 回归覆盖 App 能力协商、手动入口与项目边界，另有 Codex MCP 和共享面板回归。参见 [Antigravity 主脑入口](../integrations/antigravity/README.md)。
+在 Windows Antigravity App 2.36 的项目会话中点击插件菜单，实测侧栏渲染、项目绑定和实时任务状态，并在同一会话完成一次模型发起的 `open_model_desk` 调用。离线 stdio 回归覆盖 App 能力协商和项目边界，另有 Codex MCP 和共享面板回归。参见 [Antigravity 主脑入口](../integrations/antigravity/README.md)。
 
 ## 执行端独立开关
 
