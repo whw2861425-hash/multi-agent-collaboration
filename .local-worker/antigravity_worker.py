@@ -519,7 +519,7 @@ def _finalize_job(run, state, recovery_dir):
     _recovery_path(run / ATTEMPT)
     with _recovery_path(run / EVENTS).open(encoding='utf-8') as stream:
         events = [json.loads(line) for line in stream if line.strip()]
-    event_sessions = {event.get('session_id') for event in events if event.get('type') == 'session'}
+    event_sessions = {event.get('id') for event in events if event.get('type') == 'session'}
     native_pids = {event.get('pid') for event in events if event.get('type') == 'process'}
     launcher = state.get('launcher_pid')
     if (event_sessions != {session_id} or not native_pids or type(launcher) is not int or launcher <= 0

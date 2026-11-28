@@ -51,7 +51,7 @@ class AntigravityWorkerTests(unittest.TestCase):
                     'cleanup': 'unknown', 'prompt_attempted': True, 'outcome_unknown': True,
                     'session_id': 'fixture-session'}})
             (run / agy.EVENTS).write_text(
-                '{"type":"process","pid":17}\n{"type":"session","session_id":"fixture-session"}\n',
+                '{"type":"process","pid":17}\n{"type":"session","id":"fixture-session"}\n',
                 encoding='utf-8')
 
             def close(job, _temp, emit):
