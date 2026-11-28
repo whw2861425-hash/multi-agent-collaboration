@@ -1084,6 +1084,322 @@ class AntigravityEntryTests(unittest.TestCase):
             brain_gateway._CAPABILITIES.clear()
             registry.HERE, registry.REGISTRY, registry.RUNS = saved
 
+    def test_prepare_plugin_output_generates_workspace_plugin_with_spaces_and_exclusivity(self):
+        wb = self.root / 'My Workbench 2'
+        server_file = wb / '.local-worker' / 'brain_mcp_server.py'
+        server_file.parent.mkdir(parents=True)
+        server_file.write_text('# fixture\n', encoding='utf-8')
+        py_exe = wb / '.local-worker' / 'venv dir' / 'Scripts' / 'python.exe'
+        py_exe.parent.mkdir(parents=True)
+        py_exe.write_text('fixture\n', encoding='utf-8')
+        proj = self.root / 'My Antigravity App'
+        plugins_dir = proj / '.agents' / 'plugins'
+        plugins_dir.mkdir(parents=True)
+        plugin_dir = plugins_dir / 'model-desk-brain'
+
+        before = {path.relative_to(self.root) for path in self.root.rglob('*')}
+        stdout_default = io.StringIO()
+        with contextlib.redirect_stdout(stdout_default):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--plugin-output', str(plugin_dir),
+            ])
+        self.assertEqual(code, 0)
+        after = {path.relative_to(self.root) for path in self.root.rglob('*')}
+        self.assertEqual(after - before, {
+            plugin_dir.relative_to(self.root),
+            (plugin_dir / 'plugin.json').relative_to(self.root),
+            (plugin_dir / 'mcp_config.json').relative_to(self.root),
+        })
+
+        summary = json.loads(stdout_default.getvalue())
+        self.assertTrue(summary['ok'])
+        self.assertIsNone(summary['output'])
+        self.assertEqual(summary['plugin_output'], str(plugin_dir))
+        self.assertEqual(summary['plugin_name'], 'model-desk-brain')
+        self.assertEqual(summary['host'], 'antigravity')
+        self.assertEqual(summary['session_binding'], 'unknown')
+        self.assertFalse(summary['mutations_allowed'])
+        self.assertEqual(summary['files']['plugin_json'], str(plugin_dir / 'plugin.json'))
+        self.assertEqual(summary['files']['mcp_config'], str(plugin_dir / 'mcp_config.json'))
+        self.assertEqual(
+            summary['bytes']['total'],
+            summary['bytes']['plugin_json'] + summary['bytes']['mcp_config'],
+        )
+
+        manifest_raw = (plugin_dir / 'plugin.json').read_bytes()
+        config_raw = (plugin_dir / 'mcp_config.json').read_bytes()
+        for raw in (manifest_raw, config_raw):
+            self.assertTrue(raw.endswith(b'\n'))
+            self.assertNotIn(b'\r\n', raw)
+
+        manifest = json.loads(manifest_raw.decode('utf-8'))
+        self.assertEqual(manifest['name'], 'model-desk-brain')
+        self.assertEqual(manifest['version'], self.preparer.PLUGIN_VERSION)
+        self.assertTrue(isinstance(manifest['description'], str) and manifest['description'].strip())
+
+        written_cfg = json.loads(config_raw.decode('utf-8'))
+        expected_cfg = self.preparer.build_config(
+            workbench=str(wb),
+            python=str(py_exe),
+            project=str(proj),
+        )
+        self.assertEqual(written_cfg, expected_cfg)
+        entry = written_cfg['mcpServers']['model_desk_brain']
+        self.assertEqual(entry['command'], os.path.normpath(str(py_exe)))
+        args = entry['args']
+        self.assertEqual(args[0], str(server_file.resolve(strict=True)))
+        self.assertEqual(args[args.index('--project') + 1], os.path.realpath(str(proj)))
+        self.assertEqual(args[args.index('--host') + 1], 'antigravity')
+        self.assertEqual(args[args.index('--role') + 1], 'brain')
+        self.assertEqual(args[args.index('--session-binding') + 1], 'unknown')
+        self.assertNotIn('--session-id', args)
+        self.assertNotIn('--allow-service-start', args)
+
+        # Existing plugin directory is refused (exit code 3) and untouched.
+        stderr_exists = io.StringIO()
+        with contextlib.redirect_stderr(stderr_exists):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--plugin-output', str(plugin_dir),
+            ])
+        self.assertEqual(code, 3)
+        self.assertIn('拒绝覆盖', stderr_exists.getvalue())
+        self.assertEqual((plugin_dir / 'plugin.json').read_bytes(), manifest_raw)
+        self.assertEqual((plugin_dir / 'mcp_config.json').read_bytes(), config_raw)
+
+        # Existing file at --plugin-output is also refused (exit code 3) and untouched.
+        existing_file = plugins_dir / 'occupied-entry'
+        existing_file.write_bytes(b'keep-me\n')
+        stderr_file = io.StringIO()
+        with contextlib.redirect_stderr(stderr_file):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--plugin-output', str(existing_file),
+            ])
+        self.assertEqual(code, 3)
+        self.assertIn('拒绝覆盖', stderr_file.getvalue())
+        self.assertEqual(existing_file.read_bytes(), b'keep-me\n')
+
+        # Explicit user_bound + custom --plugin-name writes a separate new plugin dir.
+        bound_dir = plugins_dir / 'custom-model-desk'
+        stdout_bound = io.StringIO()
+        with contextlib.redirect_stdout(stdout_bound):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--owner', 'agy-plugin-owner',
+                '--session-binding', 'user_bound',
+                '--session-id', 'agy-plugin-session-1',
+                '--panel-url', 'http://localhost:8765',
+                '--plugin-name', 'custom-model-desk',
+                '--plugin-output', str(bound_dir),
+            ])
+        self.assertEqual(code, 0)
+        bound_summary = json.loads(stdout_bound.getvalue())
+        self.assertTrue(bound_summary['ok'])
+        self.assertTrue(bound_summary['mutations_allowed'])
+        self.assertEqual(bound_summary['session_binding'], 'user_bound')
+        self.assertEqual(bound_summary['plugin_name'], 'custom-model-desk')
+        bound_manifest = json.loads((bound_dir / 'plugin.json').read_text(encoding='utf-8'))
+        self.assertEqual(bound_manifest['name'], 'custom-model-desk')
+        bound_cfg = json.loads((bound_dir / 'mcp_config.json').read_text(encoding='utf-8'))
+        b_args = bound_cfg['mcpServers']['model_desk_brain']['args']
+        self.assertEqual(b_args[b_args.index('--owner') + 1], 'agy-plugin-owner')
+        self.assertEqual(b_args[b_args.index('--session-binding') + 1], 'user_bound')
+        self.assertEqual(b_args[b_args.index('--session-id') + 1], 'agy-plugin-session-1')
+        self.assertEqual(b_args[b_args.index('--panel-url') + 1], 'http://localhost:8765')
+
+    def test_prepare_plugin_output_rejects_invalid_targets_conflicts_and_rolls_back_partial_writes(self):
+        wb = self.root / 'workbench'
+        (wb / '.local-worker').mkdir(parents=True)
+        (wb / '.local-worker' / 'brain_mcp_server.py').write_text('# fixture\n', encoding='utf-8')
+        py_exe = self.root / 'python.exe'
+        py_exe.write_text('fixture\n', encoding='utf-8')
+        proj = self.root / 'project'
+        plugins_dir = proj / '.agents' / 'plugins'
+        plugins_dir.mkdir(parents=True)
+        records_dir = proj / '.model-desk' / 'plugins'
+        records_dir.mkdir(parents=True)
+        gemini_dir = self.root / '.gemini' / 'antigravity' / 'plugins'
+        gemini_dir.mkdir(parents=True)
+        antigravity_dir = self.root / '.antigravity' / 'plugins'
+        antigravity_dir.mkdir(parents=True)
+
+        base = {'workbench': str(wb), 'python': str(py_exe), 'project': str(proj)}
+        bad_cases = [
+            {'output': str(proj / '.agents' / 'mcp_config.json'),
+             'plugin_output': str(plugins_dir / 'model-desk-brain')},
+            {'plugin_output': '.agents/plugins/model-desk-brain'},
+            {'plugin_output': 'file:///C:/plugins/model-desk-brain'},
+            {'plugin_output': str(self.root / 'missing_parent' / 'model-desk-brain')},
+            {'plugin_output': str(py_exe / 'model-desk-brain')},
+            {'plugin_output': str(plugins_dir / '..' / 'escaped')},
+            {'plugin_output': str(records_dir / 'model-desk-brain')},
+            {'plugin_output': str(gemini_dir / 'model-desk-brain')},
+            {'plugin_output': str(antigravity_dir / 'model-desk-brain')},
+            {'plugin_output': str(self.root / '.gemini')},
+            {'plugin_output': str(self.root / '.antigravity')},
+            {'plugin_output': str(self.root / '.model-desk')},
+            {'plugin_output': str(plugins_dir / 'bad-name'), 'plugin_name': 'Bad Name'},
+            {'plugin_output': str(plugins_dir / 'bad-name'), 'plugin_name': '-leading-dash'},
+            {'plugin_output': str(plugins_dir / 'bad-name'), 'plugin_name': 'not_a_slug'},
+            {'plugin_name': 'custom-without-plugin-output'},
+            {'plugin_output': str(plugins_dir / 'hv'), 'session_binding': 'host_verified', 'session_id': 's1'},
+            {'plugin_output': str(plugins_dir / 'ub'), 'session_binding': 'user_bound'},
+        ]
+        if os.name == 'nt':
+            bad_cases.append({'plugin_output': r'\plugins\model-desk-brain'})
+        for overrides in bad_cases:
+            params = {**base, **overrides}
+            with self.subTest(overrides=overrides), self.assertRaises(self.preparer.ConfigError):
+                self.preparer.generate(**params)
+        self.assertEqual(list(plugins_dir.iterdir()), [])
+        self.assertEqual(list(gemini_dir.iterdir()), [])
+        self.assertEqual(list(antigravity_dir.iterdir()), [])
+
+        # CLI mutual exclusivity returns exit code 2 and creates nothing.
+        stderr_conflict = io.StringIO()
+        with contextlib.redirect_stderr(stderr_conflict):
+            code = self.preparer.main([
+                '--workbench', str(wb),
+                '--python', str(py_exe),
+                '--project', str(proj),
+                '--output', str(proj / '.agents' / 'mcp_config.json'),
+                '--plugin-output', str(plugins_dir / 'model-desk-brain'),
+            ])
+        self.assertEqual(code, 2)
+        self.assertIn('--plugin-output', stderr_conflict.getvalue())
+        self.assertEqual(list(plugins_dir.iterdir()), [])
+
+        # Symlink parent targeting protected Antigravity global directory is rejected.
+        alias = self.root / 'antigravity_plugins_alias'
+        try:
+            alias.symlink_to(antigravity_dir, target_is_directory=True)
+        except OSError:
+            alias = None
+        if alias is not None:
+            with self.assertRaises(self.preparer.ConfigError):
+                self.preparer.generate(**base, plugin_output=str(alias / 'model-desk-brain'))
+            self.assertEqual(list(antigravity_dir.iterdir()), [])
+
+        # Failure writing first file (plugin.json) rolls back the new plugin directory.
+        partial_first = plugins_dir / 'rollback-first'
+        with mock.patch.object(self.preparer.os, 'fdopen', side_effect=OSError('fixture first write failure')):
+            with self.assertRaises(OSError):
+                self.preparer.generate(**base, plugin_output=str(partial_first))
+        self.assertFalse(partial_first.exists())
+
+        # Failure writing second file (mcp_config.json) removes both plugin.json and plugin dir.
+        partial_second = plugins_dir / 'rollback-second'
+        real_fdopen = self.preparer.os.fdopen
+        calls = {'count': 0}
+
+        def fail_on_second_fdopen(fd, *args, **kwargs):
+            calls['count'] += 1
+            if calls['count'] == 2:
+                raise OSError('fixture second write failure')
+            return real_fdopen(fd, *args, **kwargs)
+
+        with mock.patch.object(self.preparer.os, 'fdopen', side_effect=fail_on_second_fdopen):
+            with self.assertRaises(OSError):
+                self.preparer.generate(**base, plugin_output=str(partial_second))
+        self.assertFalse(partial_second.exists())
+        self.assertEqual(list(plugins_dir.iterdir()), [])
+
+    def test_generated_plugin_mcp_config_launches_real_stdio_brain_with_zero_io_and_spaced_project(self):
+        spaced_project = self.root / 'my plugin app space'
+        plugins_dir = spaced_project / '.agents' / 'plugins'
+        plugins_dir.mkdir(parents=True)
+        unrelated_cwd = self.root / 'unrelated plugin cwd'
+        unrelated_cwd.mkdir()
+
+        CountingHandler.hits = []
+        counting_server = ThreadingHTTPServer(('127.0.0.1', 0), CountingHandler)
+        counting_server.daemon_threads = True
+        counting_thread = threading.Thread(target=counting_server.serve_forever, daemon=True)
+        counting_thread.start()
+        try:
+            counting_url = 'http://127.0.0.1:%d' % counting_server.server_address[1]
+            unknown_plugin_dir = plugins_dir / 'model-desk-brain'
+            res_unknown = self.preparer.generate(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                panel_url=counting_url,
+                plugin_output=str(unknown_plugin_dir),
+            )
+            self.assertTrue(res_unknown['ok'])
+            manifest = json.loads((unknown_plugin_dir / 'plugin.json').read_text(encoding='utf-8'))
+            self.assertEqual(manifest['name'], 'model-desk-brain')
+            cfg = json.loads((unknown_plugin_dir / 'mcp_config.json').read_text(encoding='utf-8'))
+            entry = cfg['mcpServers']['model_desk_brain']
+
+            client = self._track(StdioClient(
+                command=[entry['command'], *entry['args']],
+                cwd=unrelated_cwd,
+            ))
+            initialized = client.initialize()
+            self.assertEqual(initialized['result']['serverInfo']['name'], 'model-desk-brain')
+            tools = {tool['name'] for tool in client.list_tools()}
+            self.assertEqual(tools, set(brain.TOOLS))
+            self.assertNotIn('brain_wait', tools)
+            self.assertNotIn('brain_wakeup_probe', tools)
+            described = visible_payload(client.call('brain_describe'))
+            self.assertFalse(described['connected'])
+            self.assertEqual(described['context']['host']['id'], 'antigravity')
+            self.assertEqual(described['context']['role'], 'brain')
+            self.assertEqual(described['context']['project'], str(spaced_project))
+            self.assertEqual(described['context']['session']['binding'], 'unknown')
+            self.assertEqual(described['context']['session']['native']['state'], 'unknown')
+            self.assertFalse(described['context']['mutations_allowed'])
+            self.assertEqual(CountingHandler.hits, [])
+            client.close()
+
+            bound_plugin_dir = plugins_dir / 'model-desk-brain-bound'
+            res_bound = self.preparer.generate(
+                workbench=str(HERE.parent),
+                python=sys.executable,
+                project=str(spaced_project),
+                owner='agy-plugin-owner',
+                session_binding='user_bound',
+                session_id='agy-plugin-chat-1',
+                panel_url=counting_url,
+                plugin_name='model-desk-brain-bound',
+                plugin_output=str(bound_plugin_dir),
+            )
+            self.assertTrue(res_bound['ok'])
+            bound_cfg = json.loads((bound_plugin_dir / 'mcp_config.json').read_text(encoding='utf-8'))
+            bound_entry = bound_cfg['mcpServers']['model_desk_brain']
+            bound_client = self._track(StdioClient(
+                command=[bound_entry['command'], *bound_entry['args']],
+                cwd=unrelated_cwd,
+            ))
+            bound_client.initialize()
+            bound_desc = visible_payload(bound_client.call('brain_describe'))
+            self.assertFalse(bound_desc['connected'])
+            self.assertEqual(bound_desc['context']['host']['id'], 'antigravity')
+            self.assertEqual(bound_desc['context']['project'], str(spaced_project))
+            self.assertEqual(bound_desc['context']['owner']['id'], 'agy-plugin-owner')
+            self.assertEqual(bound_desc['context']['session']['binding'], 'user_bound')
+            self.assertEqual(bound_desc['context']['session']['reference'], 'agy-plugin-chat-1')
+            self.assertTrue(bound_desc['context']['session']['operator_bound'])
+            self.assertFalse(bound_desc['context']['session']['verified'])
+            self.assertTrue(bound_desc['context']['mutations_allowed'])
+            self.assertEqual(CountingHandler.hits, [])
+            bound_client.close()
+        finally:
+            counting_server.shutdown()
+            counting_server.server_close()
+            counting_thread.join(timeout=5)
+
 
 if __name__ == '__main__':
     unittest.main()

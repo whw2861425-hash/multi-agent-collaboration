@@ -1,13 +1,15 @@
-"""Generate a project-scoped Antigravity main-brain mcp_config.json.
+"""Generate project-scoped Antigravity main-brain MCP or workspace plugin configs.
 
 This helper validates explicit local absolute paths (including paths with
 spaces) and either prints a standard ``mcpServers`` JSON configuration to
-stdout or exclusively creates one user-specified output file.
+stdout, exclusively creates one user-specified ``mcp_config.json`` file via
+``--output``, or exclusively creates one new workspace plugin directory
+containing ``plugin.json`` and ``mcp_config.json`` via ``--plugin-output``.
 
 It reuses ``brain_mcp_server.py --host antigravity`` and the shared broker
-interfaces.  It never modifies real Antigravity settings, never starts local
-services, never installs plugins, never registers into isolated execution
-workers, and never invents a verified native chat session.
+interfaces.  It never modifies real Antigravity global settings, never starts
+local services, never installs global plugins, never registers into isolated
+execution workers, and never invents a verified native chat session.
 """
 from __future__ import annotations
 
@@ -22,12 +24,18 @@ from urllib.parse import urlsplit
 HOST = "antigravity"
 ROLE = "brain"
 DEFAULT_SERVER_NAME = "model_desk_brain"
+DEFAULT_PLUGIN_NAME = "model-desk-brain"
+PLUGIN_VERSION = "0.1.0"
+PLUGIN_DESCRIPTION = (
+    "在 Antigravity 对话侧栏查看项目模型、任务和路由预览。"
+)
 DEFAULT_OWNER = "antigravity-main"
 DEFAULT_LAUNCHER = "antigravity-mcp"
 DEFAULT_PANEL_URL = "http://127.0.0.1:8765"
 SESSION_BINDINGS = ("unknown", "user_bound")
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+PLUGIN_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 OWNER_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f]{1,128}$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$")
 URL_LIKE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
@@ -161,6 +169,45 @@ def _validate_output(value: str) -> Path:
     return path
 
 
+def _validate_plugin_output(value: str) -> Path:
+    text = _check_absolute_text(value, "plugin_output")
+    path = Path(text)
+    if path.parent == path or ".." in path.parts:
+        raise ConfigError("plugin_output 需要是规范的新子目录绝对路径，不能包含 ..")
+    if _has_forbidden_part(path, FORBIDDEN_OUTPUT_PARTS):
+        raise ConfigError("plugin_output 不能写入工作台记录目录 .model-desk 或 Antigravity 全局配置目录")
+    parent = path.parent
+    if not parent.is_dir():
+        raise ConfigError("plugin_output 的父目录必须已经存在")
+    resolved_parent = parent.resolve(strict=True)
+    if _has_forbidden_part(resolved_parent, FORBIDDEN_OUTPUT_PARTS):
+        raise ConfigError("plugin_output 不能通过链接写入 .model-desk 或 Antigravity 全局配置目录")
+    if os.path.lexists(path):
+        raise FileExistsError(f"输出目录已存在，拒绝覆盖：{path}")
+    return path
+
+
+def build_plugin_manifest(
+    *,
+    plugin_name: str = DEFAULT_PLUGIN_NAME,
+    version: str = PLUGIN_VERSION,
+    description: str = PLUGIN_DESCRIPTION,
+) -> dict:
+    """Return a validated Antigravity workspace ``plugin.json`` dictionary."""
+    if not isinstance(plugin_name, str) or len(plugin_name) > 64 or not PLUGIN_NAME_RE.fullmatch(plugin_name):
+        raise ConfigError("plugin_name 需要是最多 64 个字符的小写字母或数字，可用单个连字符分隔")
+    if not isinstance(version, str) or not version.strip():
+        raise ConfigError("version 需要是非空版本号字符串")
+    if not isinstance(description, str) or not description.strip():
+        raise ConfigError("description 需要是非空说明字符串")
+    return {
+        "name": plugin_name,
+        "displayName": "模型工作台",
+        "version": version.strip(),
+        "description": description.strip(),
+    }
+
+
 def build_config(
     *,
     workbench: str,
@@ -230,10 +277,7 @@ def build_config(
     }
 
 
-def write_config(config: dict, output: str) -> dict:
-    """Exclusively create ``output`` with UTF-8 LF JSON; refuse to overwrite."""
-    path = _validate_output(output)
-    payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+def _write_exclusive_bytes(path: Path, payload: bytes) -> int:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
@@ -259,7 +303,60 @@ def write_config(config: dict, output: str) -> dict:
             except OSError:
                 pass
         raise
-    return {"output": str(path), "bytes": len(payload)}
+    return len(payload)
+
+
+def write_config(config: dict, output: str) -> dict:
+    """Exclusively create ``output`` with UTF-8 LF JSON; refuse to overwrite."""
+    path = _validate_output(output)
+    payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    written_bytes = _write_exclusive_bytes(path, payload)
+    return {"output": str(path), "bytes": written_bytes}
+
+
+def write_plugin(manifest: dict, config: dict, plugin_output: str) -> dict:
+    """Exclusively create ``plugin_output`` with ``plugin.json`` and ``mcp_config.json``."""
+    plugin_dir = _validate_plugin_output(plugin_output)
+    manifest_payload = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    config_payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    manifest_path = plugin_dir / "plugin.json"
+    config_path = plugin_dir / "mcp_config.json"
+    created_dir = False
+    created_files: list[Path] = []
+    try:
+        try:
+            os.mkdir(plugin_dir)
+        except FileExistsError:
+            raise FileExistsError(f"输出目录已存在，拒绝覆盖：{plugin_dir}") from None
+        created_dir = True
+        manifest_bytes = _write_exclusive_bytes(manifest_path, manifest_payload)
+        created_files.append(manifest_path)
+        config_bytes = _write_exclusive_bytes(config_path, config_payload)
+        created_files.append(config_path)
+    except Exception:
+        for file_path in reversed(created_files):
+            try:
+                file_path.unlink()
+            except OSError:
+                pass
+        if created_dir:
+            try:
+                plugin_dir.rmdir()
+            except OSError:
+                pass
+        raise
+    return {
+        "plugin_output": str(plugin_dir),
+        "files": {
+            "plugin_json": str(manifest_path),
+            "mcp_config": str(config_path),
+        },
+        "bytes": {
+            "plugin_json": manifest_bytes,
+            "mcp_config": config_bytes,
+            "total": manifest_bytes + config_bytes,
+        },
+    }
 
 
 def generate(
@@ -268,6 +365,8 @@ def generate(
     python: str,
     project: str,
     output: str | None = None,
+    plugin_output: str | None = None,
+    plugin_name: str = DEFAULT_PLUGIN_NAME,
     owner: str = DEFAULT_OWNER,
     server_name: str = DEFAULT_SERVER_NAME,
     panel_url: str = DEFAULT_PANEL_URL,
@@ -277,6 +376,11 @@ def generate(
     timeout: int | None = None,
 ) -> dict:
     """Validate inputs and return the config or write only the explicit output."""
+    if output is not None and plugin_output is not None:
+        raise ConfigError("--output 与 --plugin-output 不能同时使用，请二选一")
+    if plugin_output is None and plugin_name != DEFAULT_PLUGIN_NAME:
+        raise ConfigError("提供 --plugin-name 时必须配合 --plugin-output")
+    manifest = build_plugin_manifest(plugin_name=plugin_name) if plugin_output is not None else None
     config = build_config(
         workbench=workbench,
         python=python,
@@ -305,6 +409,25 @@ def generate(
                 "不要把含本机路径的 .agents/mcp_config.json 提交进 Git，本工具未修改真实 Antigravity 设置。"
             ),
         }
+    if plugin_output is not None:
+        assert manifest is not None
+        written = write_plugin(manifest, config, plugin_output)
+        return {
+            "ok": True,
+            "output": None,
+            "plugin_output": written["plugin_output"],
+            "plugin_name": manifest["name"],
+            "files": written["files"],
+            "bytes": written["bytes"],
+            "server_name": server_name,
+            "host": HOST,
+            "session_binding": session_binding,
+            "mutations_allowed": mutations_allowed,
+            "next": (
+                "在目标项目的 Antigravity App 中选择「更多操作 → 插件 → 模型工作台」，"
+                "并首轮调用 brain_preflight；不要把含本机路径的 .agents/plugins 提交进 Git，本工具未修改真实 Antigravity 设置。"
+            ),
+        }
     return {
         "ok": True,
         "output": None,
@@ -319,9 +442,10 @@ def generate(
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
-            "生成项目范围的 Antigravity 主脑 mcp_config.json；"
-            "默认仅将配置输出到标准输出，提供 --output 时只创建该新文件，不覆盖已有文件，"
-            "不修改真实 Antigravity 设置、不启动服务、不安装插件、不注册进隔离 worker。"
+            "生成项目范围的 Antigravity 主脑 mcp_config.json 或工作区级插件目录；"
+            "默认仅将配置输出到标准输出，提供 --output 时只创建该新文件，"
+            "提供 --plugin-output 时只创建该新插件目录（plugin.json 与 mcp_config.json），"
+            "不覆盖已有文件或目录，不修改真实 Antigravity 全局设置、不启动服务、不注册进隔离 worker。"
         ),
     )
     parser.add_argument("--workbench", required=True, help="显式本机模型工作台根目录的绝对路径")
@@ -330,7 +454,17 @@ def parse_args(argv=None):
     parser.add_argument(
         "--output",
         default=None,
-        help="可选；唯一要创建的输出文件绝对路径（例如 <项目>/.agents/mcp_config.json；不覆盖已有文件）",
+        help="可选；唯一要创建的输出文件绝对路径（例如 <项目>/.agents/mcp_config.json；不覆盖已有文件；与 --plugin-output 互斥）",
+    )
+    parser.add_argument(
+        "--plugin-output",
+        default=None,
+        help="可选；唯一要创建的工作区级插件新目录绝对路径（例如 <项目>/.agents/plugins/model-desk-brain；生成 plugin.json 与 mcp_config.json；不覆盖已有目录；与 --output 互斥）",
+    )
+    parser.add_argument(
+        "--plugin-name",
+        default=DEFAULT_PLUGIN_NAME,
+        help="可选；写入 plugin.json 的插件标识（默认 model-desk-brain；仅配合 --plugin-output 使用）",
     )
     parser.add_argument("--owner", default=DEFAULT_OWNER, help="不可变的主脑拥有者标识（默认 antigravity-main）")
     parser.add_argument("--server-name", default=DEFAULT_SERVER_NAME, help="MCP 服务器键名（默认 model_desk_brain）")
@@ -363,6 +497,8 @@ def main(argv=None) -> int:
             python=args.python,
             project=args.project,
             output=args.output,
+            plugin_output=args.plugin_output,
+            plugin_name=args.plugin_name,
             owner=args.owner,
             server_name=args.server_name,
             panel_url=args.panel_url,
@@ -380,7 +516,7 @@ def main(argv=None) -> int:
     except OSError as error:
         print(f"写入输出失败：{error}", file=sys.stderr)
         return 1
-    if args.output is None:
+    if args.output is None and args.plugin_output is None:
         print(json.dumps(result["config"], ensure_ascii=False, indent=2))
     else:
         print(json.dumps(result, ensure_ascii=False))
