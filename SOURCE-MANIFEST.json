@@ -156,8 +156,8 @@
     },
     {
       "path": ".local-worker/brain_gateway.py",
-      "sha256": "cb31756147f16c49e04a2d74e21fc9dc22e21d90d83c06c4b66b8e40d5f96fa2",
-      "bytes": 60871
+      "sha256": "f7993a1ea557c6f91d7218cea10c9196a0d5440b125d353144c91d8f7865a1f7",
+      "bytes": 61153
     },
     {
       "path": ".local-worker/brain_host_adapters.py",
@@ -166,8 +166,8 @@
     },
     {
       "path": ".local-worker/brain_mcp_server.py",
-      "sha256": "57cc80657f33eae7ee04e2c4e9ebe6fab018b4eb8ae8d1a14833b76de7e5b077",
-      "bytes": 49781
+      "sha256": "127c94443c235ca77315b8ed90f6c32e1bb743ce8dd6922bdd5b8ef2cef2cb88",
+      "bytes": 50211
     },
     {
       "path": ".local-worker/brain_plan.py",
@@ -251,8 +251,8 @@
     },
     {
       "path": ".local-worker/dispatch_task.py",
-      "sha256": "cab6fbd2c4d47167f317972eadf67a84d2541914f0b96369cb1ac470ccba1a97",
-      "bytes": 19067
+      "sha256": "89f5a2e1ebab76dab62431ac0a57d9f4727c542d2390aec18a1622749b0bd02d",
+      "bytes": 19387
     },
     {
       "path": ".local-worker/dsh_brain_desktop.py",
@@ -276,8 +276,8 @@
     },
     {
       "path": ".local-worker/dsh_worker.py",
-      "sha256": "1a9dea09459192822747d4f6f7b7b08eeb5b616724e43eb3ef12dd9d63bb93eb",
-      "bytes": 54579
+      "sha256": "69ede73160f3ce6a157587a1e3bd4ac24581f7981440ad48d4b790e3c3b29e7c",
+      "bytes": 55294
     },
     {
       "path": ".local-worker/empty.env",
@@ -466,8 +466,8 @@
     },
     {
       "path": ".local-worker/panel_server.py",
-      "sha256": "ff172510ce4fd5dc27fb53e3aba6638cb8807792b07c15436e338675ec54f030",
-      "bytes": 233018
+      "sha256": "e4cb55875a4e4a830dd65564f5fd268a3f3cb35ce70e176d1bf2679342f63e26",
+      "bytes": 233782
     },
     {
       "path": ".local-worker/panel_service.py",
@@ -766,8 +766,8 @@
     },
     {
       "path": ".local-worker/tests/test_brain_mcp_server.py",
-      "sha256": "57f53e4a960862fbd93e3fd463bb6b790bd6e7f3b41a08e3f7d5a2bd5be6a7e8",
-      "bytes": 71956
+      "sha256": "fdd536982b0890a9619e77913c2317f5f3e3f9bd8497a9cdbdac564eaf9eb9e4",
+      "bytes": 72667
     },
     {
       "path": ".local-worker/tests/test_brain_ownership.py",
@@ -871,8 +871,8 @@
     },
     {
       "path": ".local-worker/tests/test_dsh.py",
-      "sha256": "ccf365713770ed368a9d72b2b3a42cc16991be78b6040e0a47447442b10f8408",
-      "bytes": 23754
+      "sha256": "6a3f6f4f218ec50e44dabba5fe2fc177d3d00dbf88f8c6a1128ed2ce426d863b",
+      "bytes": 25941
     },
     {
       "path": ".local-worker/tests/test_dsh_account.cjs",
@@ -906,8 +906,8 @@
     },
     {
       "path": ".local-worker/tests/test_dsh_guard_outcomes.py",
-      "sha256": "231a1cbac4cf68c27da252c702e1599aaaf38c71e8e09f549862d8f8ecadd8c9",
-      "bytes": 5251
+      "sha256": "a7a10887811ee92d49d5a75a5fbac7c2d1a9f36a89c80e67e191dc9dc45828f3",
+      "bytes": 6050
     },
     {
       "path": ".local-worker/tests/test_dsh_wakeup.cjs",
@@ -1326,8 +1326,8 @@
     },
     {
       "path": ".local-worker/tests/test_thinking.py",
-      "sha256": "0d8b6f0cac2ce0f56377769055615cdc8b00bb4c6f0c51826b791f63e035a472",
-      "bytes": 8017
+      "sha256": "af0a7236272d2ad2ef04466b4ff84084186c01db7d6f78214c4dfa9310193742",
+      "bytes": 11653
     },
     {
       "path": ".local-worker/tests/test_token_meter.py",
@@ -1426,8 +1426,8 @@
     },
     {
       "path": ".local-worker/thinking_config.py",
-      "sha256": "790cef2778d99c1cfaba2a071b80389d89c54b71494908da7555d35b07924710",
-      "bytes": 19987
+      "sha256": "8231ea3e7db73595bc1c7d8c74fa3d047d34b532d2ff4ec45970e13e45f13ac2",
+      "bytes": 21056
     },
     {
       "path": ".local-worker/token_meter.py",
@@ -1606,8 +1606,8 @@
     },
     {
       "path": "docs/CROSS_HOST_FEATURES.md",
-      "sha256": "bc37f072b5fbfc4a7449a329d897d867b860e6ee9ad05a71f7c9089d2854b991",
-      "bytes": 38530
+      "sha256": "631239a6f125f1efaee8320c6c5240de06e19e731aba005b2652a38cf9d67a8f",
+      "bytes": 38919
     },
     {
       "path": "docs/DSH_BRAIN_PLUGIN.md",
@@ -1806,8 +1806,8 @@
     },
     {
       "path": "docs/USAGE.md",
-      "sha256": "cb7873fc6ce7a1ba7ac7ced78e13d44199531538f6159f56e7ab18489c04a882",
-      "bytes": 15682
+      "sha256": "f8eae9297d08583ea7e70b8f5e972716f668757d182b4e783f10a8f0f366c0b4",
+      "bytes": 16130
     },
     {
       "path": "docs/WORKBUDDY_EXECUTOR.md",

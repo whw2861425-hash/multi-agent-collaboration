@@ -1,10 +1,12 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.request import Request, build_opener, ProxyHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -12,6 +14,7 @@ import thinking_config as thinking
 import model_registry as registry
 import dsh_worker
 import budget_relay
+import execution_endpoints
 import workflow_settings
 
 
@@ -71,6 +74,62 @@ class ThinkingTests(unittest.TestCase):
         a = dsh_worker.fingerprint(self.local, 'chat', 'project')
         b = dsh_worker.fingerprint({**self.local, 'thinking_level': 'low'}, 'chat', 'project')
         self.assertNotEqual(a, b)
+
+    def test_task_selection_reaches_provider_fields_and_inherits_on_followup(self):
+        model = {**self.paid, 'thinking_level': 'default', 'max_output_tokens': 4096}
+        parent = {'task_thinking_level': 'off'}
+        level = thinking.task_level(None, parent)
+        override = thinking.task_model(model, level, engine='dsh', kind='chat')
+        body = {'max_tokens': 4096}
+        thinking.apply(body, override)
+        self.assertEqual(body, {'max_tokens': 4096, 'thinking': {'type': 'disabled'}})
+        self.assertEqual(model['thinking_level'], 'default')
+        self.assertIsNone(thinking.task_level(None, {}))
+        with self.assertRaisesRegex(ValueError, '保持原任务'):
+            thinking.task_level('low', parent)
+        with self.assertRaisesRegex(ValueError, '仅适用于'):
+            thinking.task_model(model, 'off', engine='dsh', kind='edit')
+
+    def test_dsh_task_override_is_sent_once_with_unchanged_output_ceiling(self):
+        model = {**self.paid, 'id': 'paid-fixture', 'name': 'DeepSeek fixture',
+                 'thinking_level': 'default', 'max_output_tokens': 4096, 'max_input_tokens': 32768}
+        settings = {**workflow_settings.DEFAULTS, 'paid_allowed': True,
+                    'enforce_paid_budget': False, 'enforce_model_call_limit': False}
+        balance = {'is_available': True, 'balance_infos': [{'currency': 'CNY', 'total_balance': '10'}]}
+        run = registry.task_dir('dsh-short-review')
+        state = registry.patch_task(run, id='dsh-short-review', engine='dsh', kind='chat', timeout=0,
+                                    route={'mode': 'manual'}, task_thinking_level='off')
+        completion = {'choices': [{'message': {'content': 'review body'}, 'finish_reason': 'stop'}],
+                      'usage': {'prompt_tokens': 10, 'completion_tokens': 4, 'total_tokens': 14}}
+        class FixtureProvider:
+            def open(self, request, timeout):
+                sent.append(json.loads(request.data))
+                response = io.BytesIO(json.dumps(completion).encode())
+                response.status = 200
+                response.headers = {'Content-Type': 'application/json'}
+                return response
+
+        def agent_turn(_run, _state, _effective_model, relay):
+            payload = {'model': model['model'], 'messages': [{'role': 'user', 'content': 'Review'}],
+                       'max_tokens': 4096}
+            request = Request(relay.url + '/chat/completions', data=json.dumps(payload).encode(),
+                              headers={'Authorization': 'Bearer ' + relay.token})
+            with build_opener(ProxyHandler({})).open(request, timeout=3) as response:
+                return json.load(response)
+
+        sent = []
+        with patch.object(execution_endpoints, 'gate'), \
+             patch.object(workflow_settings, 'snapshot', return_value=settings), \
+             patch.object(thinking.deepseek_billing, 'read_balance', return_value=balance), \
+             patch.object(dsh_worker, '_run_task', side_effect=agent_turn), \
+             patch.object(budget_relay, 'build_opener', return_value=FixtureProvider()):
+            response = dsh_worker.run_task(run, state, model)
+        self.assertEqual(response['choices'][0]['message']['content'], 'review body')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['thinking'], {'type': 'disabled'})
+        self.assertEqual(sent[0]['max_tokens'], 4096)
+        self.assertEqual(model['thinking_level'], 'default')
+        self.assertEqual(registry.read_task(run)['model_calls'], 1)
 
     def test_registry_persists_level_and_keeps_key_and_presets(self):
         registry.write_json(registry.HERE / 'settings.json', {'model': 'qwen', 'api_base': self.local['api_base']})

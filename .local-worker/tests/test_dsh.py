@@ -163,6 +163,36 @@ class DshTests(unittest.TestCase):
                                    'prompt': 'hello', 'request_output_tokens': 0})
         self.assertEqual(registry.get_model('home')['max_output_tokens'], before)
 
+    def test_short_review_freezes_task_thinking_without_changing_model_or_limit(self):
+        model = registry.upsert_model({'name': 'DeepSeek fixture', 'model': 'deepseek-flash',
+                                       'provider': 'deepseek', 'api_base': 'https://api.deepseek.com/v1',
+                                       'api_key': 'fixture', 'max_output_tokens': 4096})
+        body = {'model_id': model['id'], 'route_mode': 'manual', 'kind': 'chat', 'engine': 'dsh',
+                'prompt': 'short review', 'thinking_level': 'off', 'request_output_tokens': 321}
+        settings = {**panel.workflow_settings.DEFAULTS, 'paid_allowed': True,
+                    'enforce_paid_budget': False, 'enforce_model_call_limit': False}
+        connectivity = {'blocked': False, 'checked': False, 'message': '', 'verdict': 'fixture', 'check': None}
+        balance = {'status': 'ready', 'is_available': True,
+                   'balance_infos': [{'currency': 'CNY', 'total_balance': '10'}]}
+        with patch.object(panel.EXECUTOR, 'submit'), \
+             patch.object(panel.workflow_settings, 'snapshot', return_value=settings), \
+             patch.object(panel.deepseek_billing, 'balance_state', return_value=balance), \
+             patch.object(panel, 'connectivity_gate', return_value=connectivity), \
+             patch.object(panel.execution_engines, 'availability', return_value={'ready': True}):
+            preview = panel.preview_route(body)
+            self.assertTrue(preview['selected'])
+            self.assertEqual(preview['resolved']['task_thinking_level'], 'off')
+            task = panel.submit_task(body)
+            self.assertEqual(task['task_thinking_level'], 'off')
+            self.assertEqual(task['request_output_tokens'], 321)
+            with self.assertRaisesRegex(ValueError, '仅适用于'):
+                panel.submit_task({**body, 'model_id': 'home'})
+            with self.assertRaisesRegex(ValueError, '仅适用于'):
+                panel.submit_task({**body, 'engine': 'pi'})
+        saved = registry.get_model(model['id'])
+        self.assertEqual(saved['thinking_level'], 'default')
+        self.assertEqual(saved['max_output_tokens'], 4096)
+
     def test_capability_presets_survive_other_edits_and_stay_public(self):
         body = {'name': 'worker', 'model': 'test', 'provider': 'custom', 'api_base': 'https://example.com/v1',
                 'api_key': 'private-test-key', 'preferred_tasks': ['文档', '测试'],

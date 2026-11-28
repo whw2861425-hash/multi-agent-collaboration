@@ -158,6 +158,8 @@ def tool_definitions():
                 'files': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
                 'acceptance': {'type': 'array', 'minItems': 1, 'maxItems': 20,
                                'items': {'type': 'string', 'maxLength': 500}},
+                'thinking_level': {'type': 'string', 'enum': ['off', 'low'],
+                                   'description': 'DSH 的 DeepSeek 官方只读任务可关闭或降低本次思考'},
             }, required=('model_id',)),
             annotations=types.ToolAnnotations(title='按模型预览路由', destructiveHint=False,
                                               idempotentHint=True, openWorldHint=False),
@@ -180,6 +182,8 @@ def tool_definitions():
                 'write_scope': {'type': 'string', 'enum': ['workspace','declared_files'],
                                 'description': 'edit 默认省略或用 workspace，执行端可创建必要源码、测试及说明；files 只是预期交付。只有用户明确要求只能改指定文件时才用 declared_files，主脑不要自行加白名单'},
                 'readonly_files': {'type': 'array', 'maxItems': 30, 'items': {'type':'string'}},
+                'thinking_level': {'type': 'string', 'enum': ['off', 'low'],
+                                   'description': 'DSH 的 DeepSeek 官方只读任务可关闭或降低本次思考'},
             }, required=('request_id', 'prompt', 'acceptance')),
             annotations=types.ToolAnnotations(title='快速派发执行任务', destructiveHint=False,
                                               idempotentHint=True, openWorldHint=False),
@@ -590,11 +594,11 @@ def _run(name, arguments):
                             'selectable_model_ids 和 default_model_note；默认模型在范围外'
                             '不代表范围内没有候选，历史提示无法复现时保留未知。'))
     if name == TOOL_PREVIEW:
-        _strict(arguments, ('model_id', 'prompt', 'kind', 'files', 'acceptance'), 'route_preview')
+        _strict(arguments, ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'thinking_level'), 'route_preview')
         return _ok(_call('route_preview', arguments), '已返回路由预览；未派发任务，未替换 model_id。')
     if name == TOOL_DISPATCH:
         _strict(arguments, ('request_id', 'prompt', 'model_id', 'kind', 'files', 'readonly_files', 'write_scope',
-                            'acceptance', 'title'), 'dispatch')
+                            'acceptance', 'title', 'thinking_level'), 'dispatch')
         acceptance = arguments.get('acceptance')
         if not isinstance(acceptance, list) or not 1 <= len(acceptance) <= 20:
             raise ValueError('dispatch 需要 1 到 20 条验收条件')

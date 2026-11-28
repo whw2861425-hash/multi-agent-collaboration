@@ -17,13 +17,14 @@ import record_protection
 
 
 class DshGuardOutcomes(unittest.TestCase):
-    def run_case(self, denied=False, native_status='completed', invalid=False, test_code=None, attempted=False):
+    def run_case(self, denied=False, native_status='completed', invalid=False, test_code=None,
+                 attempted=False, kind='edit', stop_reason='end_turn', text=None):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             run=root/'.model-desk/runs/synthetic'
             run.mkdir(parents=True)
             (root/'source.txt').write_text('original')
-            state={'id':'synthetic','engine':'dsh','project':str(root),'kind':'edit','files':['source.txt']}
+            state={'id':'synthetic','engine':'dsh','project':str(root),'kind':kind,'files':['source.txt']}
             if test_code is not None:state['test_command']='fixture selftest'
             registry.write_json(run/'task.json',state)
             proof={'schema':1,'source':record_protection.SOURCE,'revision':record_protection.revision(),
@@ -36,7 +37,9 @@ class DshGuardOutcomes(unittest.TestCase):
             events=[{'type':'session','session_id':'synthetic-parent'},
                     {'type':'tool_call','toolCallId':'ordinary-error','title':'read','status':'failed'}]
             if attempted:events.append({'type':'prompt_attempted'})
-            if native_status is not None:events.append({'type':'result','result':{'status':native_status,'stopReason':'end_turn'}})
+            if text is not None:
+                events.append({'type':'text_delta','stream':'answer','text':text})
+            if native_status is not None:events.append({'type':'result','result':{'status':native_status,'stopReason':stop_reason}})
             class Process:
                 returncode=0 if native_status=='completed' else 1
                 pid=1
@@ -69,6 +72,17 @@ class DshGuardOutcomes(unittest.TestCase):
         code,task,view=self.run_case()
         self.assertEqual(code,0);self.assertEqual(task['status'],'completed')
         self.assertIsNone(view['failure'])
+
+    def test_chat_requires_a_body_even_when_the_native_turn_ends_normally(self):
+        for reason in ('end_turn', 'max_tokens'):
+            with self.subTest(reason=reason):
+                code, task, _ = self.run_case(kind='chat', stop_reason=reason, attempted=True)
+                self.assertEqual(code, 1)
+                self.assertEqual(task['status'], 'failed')
+                self.assertIn('未返回正文', task['error'])
+        code, task, _ = self.run_case(kind='chat', text='review result', attempted=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(task['answer'], 'review result')
 
     def test_malformed_denial_is_evidence_failure_not_success_or_permission_inference(self):
         code,task,view=self.run_case(invalid=True)

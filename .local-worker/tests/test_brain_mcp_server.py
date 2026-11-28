@@ -238,6 +238,17 @@ class ResultTextTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_short_review_level_is_forwarded_for_shared_brain_tools(self):
+        params = {'model_id': 'fixture', 'kind': 'chat', 'thinking_level': 'off'}
+        with mock.patch.object(brain, '_call', return_value={'task': {'task_id': 'fixture-task'}}) as call, \
+             mock.patch.object(brain, 'probe_available', return_value=False):
+            brain._run(brain.TOOL_PREVIEW, params)
+            call.assert_called_once_with('route_preview', params)
+            call.reset_mock()
+            task = {**params, 'request_id': 'fixture-request', 'prompt': 'Review', 'acceptance': ['Answer']}
+            brain._run(brain.TOOL_DISPATCH, task)
+            call.assert_called_once_with('dispatch', task)
+
     def test_readiness_signal_needs_switch_binding_and_consistent_dispatch_candidate(self):
         with tempfile.TemporaryDirectory() as folder:
             context = brain.brain_context.build_context(folder, 'dsh', 'fixture',

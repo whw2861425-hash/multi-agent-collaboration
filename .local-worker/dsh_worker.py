@@ -485,7 +485,9 @@ def _prepare_dsh(run, state, model, relay):
                         sandbox_mode=sandbox_mode(state['kind'], access),
                         permission_mode='approve-all' if state['kind'] == 'edit' else 'approve-reads')
     registry.patch_task(run, agent_preset=preset['id'], preset_revision=preset['revision'], preset_source=preset['source'],
-                        preset_policy_overrides=preset['policy_overrides'], thinking_policy='引擎默认' if model.get('provider') == 'local' else '服务商默认',
+                        preset_policy_overrides=preset['policy_overrides'],
+                        thinking_policy=('本次任务选择' if state.get('task_thinking_level') is not None
+                                         else '引擎默认' if model.get('provider') == 'local' else '服务商默认'),
                         thinking_runtime=thinking_config.profile(model), thinking_selected_level=model.get('thinking_level', 'default'))
     process = subprocess.Popen([str(NODE), str(RUNTIME / 'run-dsh.mjs'), str(run / 'dsh-job.json')],
                                cwd=project, env=env, stdin=subprocess.DEVNULL,
@@ -661,8 +663,14 @@ def _run_task(run, state, model, relay):
                 raise GuardRejected(error_text)
         if not cancelled and (process.returncode or not result or result.get('status') != 'completed'):
             raise RuntimeError(error or (result or {}).get('error', {}).get('message') or label + ' 未返回完成结果，请查看执行日志')
-        if not cancelled and result.get('stopReason') not in {'end_turn', 'stop', None}:
-            raise RuntimeError(label + ' 提前结束：' + str(result.get('stopReason')))
+        if not cancelled:
+            stop_reason = result.get('stopReason')
+            if stop_reason not in {'end_turn', 'stop', None}:
+                if engine == 'dsh' and state['kind'] == 'chat' and stop_reason == 'max_tokens' and not answer.strip():
+                    raise RuntimeError('DSH 用尽输出额度（max_tokens）且未返回正文')
+                raise RuntimeError(label + ' 提前结束：' + str(stop_reason))
+            if engine == 'dsh' and state['kind'] == 'chat' and not answer.strip():
+                raise RuntimeError('DSH 会话已结束，但未返回正文')
         tracker.mark('execute', 'cancelled' if cancelled else 'completed')
         if not cancelled:
             tracker.mark('verify', 'running', '核对执行保护证据', 'protection_verification')
@@ -833,7 +841,10 @@ def _run_task(run, state, model, relay):
 
 def run_task(run, state, model):
     import execution_endpoints
-    execution_endpoints.gate(state.get('engine') or 'dsh', model, workflow_settings.snapshot())
+    engine = state.get('engine') or 'dsh'
+    execution_endpoints.gate(engine, model, workflow_settings.snapshot())
+    level = state.get('task_thinking_level')
+    model = thinking_config.task_model(model, level, engine=engine, kind=state['kind'])
     # One per-task thinking-metadata resolution.  A degraded engine default must
     # not kill an otherwise eligible task, but an exact model mismatch and an
     # explicitly chosen level without trusted metadata still stop before any

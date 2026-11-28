@@ -612,7 +612,7 @@ def _candidates(context, payload):
 
 
 def _route_body(context, payload, require_model):
-    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'write_scope', 'readonly_files')
+    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'write_scope', 'readonly_files', 'thinking_level')
     _keys(payload, allowed)
     model_id = _text(payload.get('model_id'), 80)
     if require_model and not model_id:
@@ -630,6 +630,8 @@ def _route_body(context, payload, require_model):
             'kind': kind, 'files': [item.strip() for item in files], 'route_mode': 'manual'}
     if 'write_scope' in payload:
         body['write_scope'] = payload['write_scope']
+    if payload.get('thinking_level') is not None:
+        body['thinking_level'] = payload['thinking_level']
     if 'readonly_files' in payload:
         readonly = payload['readonly_files']
         if not isinstance(readonly, list) or len(readonly) > 30 or any(not isinstance(v, str) or not v.strip() for v in readonly):
@@ -696,7 +698,7 @@ def _preview(context, payload):
 
 def _dispatch(context, payload):
     allowed = ('request_id', 'prompt', 'model_id', 'kind', 'files', 'readonly_files', 'write_scope', 'acceptance',
-               'title')
+               'title', 'thinking_level')
     _keys(payload, allowed, required=('request_id', 'prompt'))
     request_id = brain_context.clean_request_id(payload.get('request_id'))
     prompt = _text(payload.get('prompt'), 50000)
@@ -719,6 +721,8 @@ def _dispatch(context, payload):
         import endpoint_access
         endpoint_access.policy_for_dispatch(kind,payload['write_scope'])
         journal_payload['write_scope']=payload['write_scope']
+    if payload.get('thinking_level') is not None:
+        journal_payload['thinking_level'] = payload['thinking_level']
     if 'readonly_files' in payload:
         readonly=payload['readonly_files']
         if not isinstance(readonly,list) or len(readonly)>30 or any(not isinstance(v,str) or not v.strip() for v in readonly):
@@ -735,7 +739,7 @@ def _dispatch(context, payload):
     body = {'prompt': prompt, 'kind': kind, 'files': [item.strip() for item in files],
             'project': context.project, 'route_mode': 'manual',
             'routing': {'acceptance': acceptance}, 'source': 'brain'}
-    for key in ('write_scope','readonly_files'):
+    for key in ('write_scope','readonly_files','thinking_level'):
         if key in journal_payload:body[key]=journal_payload[key]
     if not _settings().get('enabled'):
         raise BrokerError('协作总开关已关闭，主脑接口不会派发新任务')

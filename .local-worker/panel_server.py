@@ -1551,7 +1551,8 @@ def _preview_candidate_gate(engine, model, kind, routing_body, files, readonly_f
     if kind == 'edit' and not files and task_access['write_scope'] in ('declared_files', 'legacy'):
         raise ValueError('明确限定文件或历史任务至少需要一个文件；不会猜测或放宽范围')
     if model is not None:
-        thinking_config.validate(model)
+        level = thinking_config.task_level(routing_body.get('thinking_level'), link_parent)
+        thinking_config.validate(thinking_config.task_model(model, level, engine=engine, kind=kind))
         if engine == 'aider' and model.get('thinking_level', 'default') != 'default':
             raise ValueError('可调思考等级目前适用于 DSH 与直接咨询，Aider 请使用默认等级')
     return task_access, workspace_plan
@@ -2161,6 +2162,9 @@ def preview_route(body, *, trusted=None, require_brain_agent=False):
     if isinstance(route.get('resolved'), dict):
         route['resolved']['connectivity'] = selected_conn
         route['resolved']['resource_scope'] = selected_conc['shared_resource']
+        task_thinking_level = thinking_config.task_level(routing_body.get('thinking_level'), link_parent)
+        if task_thinking_level is not None:
+            route['resolved']['task_thinking_level'] = task_thinking_level
     route['connectivity'] = selected_conn
     route['concurrency'] = selected_conc
     route['alternatives'] = alts
@@ -2479,6 +2483,11 @@ def submit_task(body, trusted=None, authority=None, request_id='', *, prerequisi
     link_parent = parent or rework_parent
     if reuse_session and link_parent and (link_parent.get('workspace') or {}).get('created'):
         raise DispatchRefused('隔离任务不复用原生会话；请用默认的新会话续接或整改，避免跨工作区执行')
+    try:
+        task_thinking_level = thinking_config.task_level(body.get('thinking_level'), link_parent)
+        thinking_config.task_model(model, task_thinking_level, engine=engine, kind=kind)
+    except ValueError as error:
+        raise DispatchRefused(str(error)) from None
     workspace_plan = workspace_plan_for(engine, kind, project, files, link_parent, body.get('test_command'))
     if engine == 'antigravity' and kind == 'edit':
         antigravity_worker.validate_workspace(workspace_plan)
@@ -2648,6 +2657,8 @@ def submit_task(body, trusted=None, authority=None, request_id='', *, prerequisi
                                'check': connectivity['check']},
     }
     first_fields['resource_backend'] = execution_resources.backend_identity(first_fields, model)
+    if task_thinking_level is not None:
+        first_fields['task_thinking_level'] = task_thinking_level
     if task_contract is not None:
         first_fields[endpoint_access.POLICY_FIELD] = task_contract
     if brain_meta is not None:
