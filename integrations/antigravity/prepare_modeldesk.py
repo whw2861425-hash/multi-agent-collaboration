@@ -3,8 +3,14 @@
 This helper validates explicit local absolute paths (including paths with
 spaces) and either prints a standard ``mcpServers`` JSON configuration to
 stdout, exclusively creates one user-specified ``mcp_config.json`` file via
-``--output``, or exclusively creates one new workspace plugin directory
-containing ``plugin.json`` and ``mcp_config.json`` via ``--plugin-output``.
+``--output``, or exclusively creates one standalone workspace plugin directory
+via ``--plugin-output`` containing:
+
+* ``plugin.json``
+* ``mcp_config.json``
+* ``assets/logo.svg``
+* ``skills/model-desk-brain/SKILL.md``
+* ``README.md``
 
 It reuses ``brain_mcp_server.py --host antigravity`` and the shared broker
 interfaces.  It never modifies real Antigravity global settings, never starts
@@ -25,9 +31,9 @@ HOST = "antigravity"
 ROLE = "brain"
 DEFAULT_SERVER_NAME = "model_desk_brain"
 DEFAULT_PLUGIN_NAME = "model-desk-brain"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.2.0"
 PLUGIN_DESCRIPTION = (
-    "在 Antigravity 对话侧栏查看项目模型、任务和路由预览。"
+    "Antigravity 独立主脑协作插件：在对话侧栏查看工作台，并通过宿主中立 MCP 完成派发、交付核对与独立验收。"
 )
 DEFAULT_OWNER = "antigravity-main"
 DEFAULT_LAUNCHER = "antigravity-mcp"
@@ -41,7 +47,18 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$")
 URL_LIKE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 FORBIDDEN_PROJECT_PARTS = frozenset({".model-desk"})
-FORBIDDEN_OUTPUT_PARTS = frozenset({".model-desk", ".gemini", ".antigravity"})
+FORBIDDEN_OUTPUT_PARTS = frozenset({".model-desk", ".codex", ".gemini", ".antigravity"})
+
+PLUGIN_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="#2563EB"/>
+  <rect x="24" y="26" width="80" height="54" rx="10" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+  <line x1="24" y1="42" x2="104" y2="42" stroke="#BAE6FD" stroke-width="4"/>
+  <circle cx="44" cy="61" r="6" fill="#FFFFFF"/>
+  <circle cx="64" cy="55" r="6" fill="#FFFFFF"/>
+  <circle cx="84" cy="61" r="6" fill="#FFFFFF"/>
+  <path d="M46 94 H82 M64 80 V94" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+</svg>
+"""
 
 
 class ConfigError(ValueError):
@@ -205,7 +222,46 @@ def build_plugin_manifest(
         "displayName": "模型工作台",
         "version": version.strip(),
         "description": description.strip(),
+        "logo": "assets/logo.svg",
+        "suggestedPrompts": [
+            "运行协作预检并列出本项目可用执行模型",
+            "在侧栏打开本项目的模型工作台",
+            "查看最近派发任务的交付结果并进行独立验收",
+        ],
     }
+
+
+def build_skill_markdown(server_name: str = DEFAULT_SERVER_NAME) -> str:
+    return (
+        "---\n"
+        "name: model-desk-brain\n"
+        "description: Antigravity 独立主脑协作流程：首轮预检信号、路由预览、异步派发、交付读取、独立验收与侧栏预览。\n"
+        "---\n\n"
+        "# Model Desk Antigravity 主脑协作指引\n\n"
+        f"本插件通过 `{server_name}`（`brain_mcp_server.py --host antigravity`）与本机模型工作台解耦对接，不依赖 Codex 或 DSH。\n\n"
+        "1. **首轮预检**：首轮对话先调用 `brain_preflight`（不调用执行模型、不派发任务），展示共享 `user_signal.text` 与真实候选。\n"
+        "2. **选型与预览**：用 `brain_candidates` 查看真实范围与默认执行 Agent，用 `brain_route_preview` 按显式 `model_id` 预检路由与预算门禁。\n"
+        "3. **异步派发**：在显式 `user_bound` 绑定下使用 `brain_dispatch`（显式 `request_id` 与 1-20 条 `acceptance`）；同 `request_id` 同内容幂等，响应丢失时先调用 `brain_request_status` 核对，不换 ID 重派。\n"
+        "4. **交付与独立验收**：用 `brain_status` / `brain_delivery` 只读查询进度与交付；`completed` 不等于 `accepted`。主脑必须独立检查实际改动与测试证据后再调用 `brain_review`（逐条提交证据），需要修正时至多调用一次 `brain_rework`。\n"
+        "5. **多阶段与集成**：使用 `brain_plan`、`brain_integrate`、`brain_accept_integration`、`brain_finalize` 与 `brain_project_map`。\n"
+        "6. **侧栏视图**：需要直观查看本项目任务与路由预览时，可由用户从菜单或显式指令触发 `open_model_desk`；不要在未要求时自动启动后台。\n"
+    )
+
+
+def build_readme_markdown(*, plugin_name: str, server_name: str, session_binding: str) -> str:
+    mode_note = (
+        "当前配置为显式 `user_bound` 责任绑定，支持主脑派发、独立验收、整改与集成操作。"
+        if session_binding == "user_bound"
+        else "当前配置为默认 `unknown` 只读模式，仅允许预检、查询与侧栏预览，变更工具保持拒绝。"
+    )
+    return (
+        f"# {plugin_name}\n\n"
+        f"本目录由 `integrations/antigravity/prepare_modeldesk.py` 生成，用于将 Antigravity 作为独立主脑接入本机模型工作台（MCP 服务名：`{server_name}`）。\n\n"
+        f"- {mode_note}\n"
+        "- 在 Antigravity App 项目会话中通过 **⋯ → 插件 → 模型工作台** 或侧栏 **+** 菜单打开侧栏。\n"
+        "- 完整主脑协作与独立验收指引见 `skills/model-desk-brain/SKILL.md`。\n"
+        "- 请勿将本机生成的 `.agents/plugins` 目录提交至 Git 仓库。\n"
+    )
 
 
 def build_config(
@@ -221,12 +277,7 @@ def build_config(
     launcher: str = DEFAULT_LAUNCHER,
     timeout: int | None = None,
 ) -> dict:
-    """Return a validated Antigravity ``mcp_config.json`` dictionary.
-
-    Performs no file writes, no service startup, no network I/O, and no host
-    profile inspection.  Paths containing spaces are stored as exact string
-    elements in ``command`` and ``args`` without shell quoting.
-    """
+    """Return a validated Antigravity ``mcp_config.json`` dictionary."""
     if not isinstance(server_name, str) or not SERVER_NAME_RE.fullmatch(server_name):
         raise ConfigError("server_name 需要是 1 到 32 位字母、数字、下划线或连字符")
     if not isinstance(owner, str) or not OWNER_ID_RE.fullmatch(owner):
@@ -314,48 +365,66 @@ def write_config(config: dict, output: str) -> dict:
     return {"output": str(path), "bytes": written_bytes}
 
 
-def write_plugin(manifest: dict, config: dict, plugin_output: str) -> dict:
-    """Exclusively create ``plugin_output`` with ``plugin.json`` and ``mcp_config.json``."""
+def write_plugin(
+    manifest: dict,
+    config: dict,
+    plugin_output: str,
+    *,
+    server_name: str = DEFAULT_SERVER_NAME,
+    session_binding: str = "unknown",
+) -> dict:
+    """Exclusively create ``plugin_output`` with manifest, MCP config, logo, skill and README."""
     plugin_dir = _validate_plugin_output(plugin_output)
-    manifest_payload = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    config_payload = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    manifest_path = plugin_dir / "plugin.json"
-    config_path = plugin_dir / "mcp_config.json"
-    created_dir = False
+    files_spec = [
+        ("plugin_json", plugin_dir / "plugin.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
+        ("mcp_config", plugin_dir / "mcp_config.json", (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
+        ("logo_svg", plugin_dir / "assets" / "logo.svg", PLUGIN_LOGO_SVG.encode("utf-8")),
+        ("skill_md", plugin_dir / "skills" / "model-desk-brain" / "SKILL.md", build_skill_markdown(server_name).encode("utf-8")),
+        ("readme_md", plugin_dir / "README.md", build_readme_markdown(
+            plugin_name=manifest["name"],
+            server_name=server_name,
+            session_binding=session_binding,
+        ).encode("utf-8")),
+    ]
+    created_dirs: list[Path] = []
     created_files: list[Path] = []
+    written_files: dict[str, str] = {}
+    written_bytes: dict[str, int] = {}
     try:
         try:
             os.mkdir(plugin_dir)
         except FileExistsError:
             raise FileExistsError(f"输出目录已存在，拒绝覆盖：{plugin_dir}") from None
-        created_dir = True
-        manifest_bytes = _write_exclusive_bytes(manifest_path, manifest_payload)
-        created_files.append(manifest_path)
-        config_bytes = _write_exclusive_bytes(config_path, config_payload)
-        created_files.append(config_path)
+        created_dirs.append(plugin_dir)
+        for rel_dir in (
+            plugin_dir / "assets",
+            plugin_dir / "skills",
+            plugin_dir / "skills" / "model-desk-brain",
+        ):
+            os.mkdir(rel_dir)
+            created_dirs.append(rel_dir)
+        for key, file_path, payload in files_spec:
+            size = _write_exclusive_bytes(file_path, payload)
+            created_files.append(file_path)
+            written_files[key] = str(file_path)
+            written_bytes[key] = size
     except Exception:
         for file_path in reversed(created_files):
             try:
                 file_path.unlink()
             except OSError:
                 pass
-        if created_dir:
+        for directory in reversed(created_dirs):
             try:
-                plugin_dir.rmdir()
+                directory.rmdir()
             except OSError:
                 pass
         raise
+    written_bytes["total"] = sum(written_bytes.values())
     return {
         "plugin_output": str(plugin_dir),
-        "files": {
-            "plugin_json": str(manifest_path),
-            "mcp_config": str(config_path),
-        },
-        "bytes": {
-            "plugin_json": manifest_bytes,
-            "mcp_config": config_bytes,
-            "total": manifest_bytes + config_bytes,
-        },
+        "files": written_files,
+        "bytes": written_bytes,
     }
 
 
@@ -411,7 +480,13 @@ def generate(
         }
     if plugin_output is not None:
         assert manifest is not None
-        written = write_plugin(manifest, config, plugin_output)
+        written = write_plugin(
+            manifest,
+            config,
+            plugin_output,
+            server_name=server_name,
+            session_binding=session_binding,
+        )
         return {
             "ok": True,
             "output": None,
@@ -442,9 +517,9 @@ def generate(
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
-            "生成项目范围的 Antigravity 主脑 mcp_config.json 或工作区级插件目录；"
+            "生成项目范围的 Antigravity 独立主脑 mcp_config.json 或完整工作区级插件目录；"
             "默认仅将配置输出到标准输出，提供 --output 时只创建该新文件，"
-            "提供 --plugin-output 时只创建该新插件目录（plugin.json 与 mcp_config.json），"
+            "提供 --plugin-output 时创建自包含插件目录（plugin.json、mcp_config.json、logo、SKILL.md 与 README.md），"
             "不覆盖已有文件或目录，不修改真实 Antigravity 全局设置、不启动服务、不注册进隔离 worker。"
         ),
     )
@@ -459,7 +534,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--plugin-output",
         default=None,
-        help="可选；唯一要创建的工作区级插件新目录绝对路径（例如 <项目>/.agents/plugins/model-desk-brain；生成 plugin.json 与 mcp_config.json；不覆盖已有目录；与 --output 互斥）",
+        help="可选；唯一要创建的工作区级插件新目录绝对路径（例如 <项目>/.agents/plugins/model-desk-brain；不覆盖已有目录；与 --output 互斥）",
     )
     parser.add_argument(
         "--plugin-name",

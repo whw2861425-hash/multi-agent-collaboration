@@ -11,7 +11,7 @@
 - `prepare_modeldesk.py` 只核对用户传入的本机绝对工作台目录、Python 解释器和目标项目目录（支持 Windows 含空格路径）：
   - 默认（不传 `--output` / `--plugin-output`）只向标准输出打印 `mcpServers` JSON，不写入任何文件；
   - 传入 `--output` 时只创建那一个尚不存在的文件（已有文件返回退出码 `3`，拒绝覆盖）；
-  - 传入 `--plugin-output` 时只创建那一个尚不存在的工作区插件目录，并在其中写入 `plugin.json` 与 `mcp_config.json`（已有目录或文件返回退出码 `3`，拒绝覆盖）；`--output` 与 `--plugin-output` 互斥。
+  - 传入 `--plugin-output` 时只创建那一个尚不存在的自包含工作区插件目录，并在其中写入 `plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/model-desk-brain/SKILL.md` 与 `README.md`（已有目录或文件返回退出码 `3`，拒绝覆盖）；`--output` 与 `--plugin-output` 互斥。
 - 它**不会**读取、覆盖或修改真实 Antigravity 全局设置（`~/.gemini` / `~/.antigravity`）或其他宿主/账号配置，不会启动服务，不会安装全局插件，也不会向隔离执行器注册任何 MCP。
 
 ## 生成项目范围 `mcp_config.json`
@@ -79,7 +79,7 @@ New-Item -ItemType Directory -Path $plugins -Force | Out-Null
   --plugin-output (Join-Path $plugins 'model-desk-brain')
 ```
 
-生成器会创建 `plugin.json` 和 `mcp_config.json`。插件仅注册到配置指定的项目。生成器拒绝覆盖已有目录，`--plugin-output` 不可与 `--output` 同时使用。本机生成的目录可加入 `.git/info/exclude`。
+生成器会创建自包含插件包：`plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/model-desk-brain/SKILL.md` 与 `README.md`。插件仅注册到配置指定的项目，通过 `brain_host_adapters` 与 `workbench_mcp_app` 解耦运行，不依赖 Codex 或 DSH 模块。生成器拒绝覆盖已有目录，`--plugin-output` 不可与 `--output` 同时使用。本机生成的目录可加入 `.git/info/exclude`。
 
 1. 在 Antigravity App 中打开目标项目的一条会话。若是刚加入的工作区插件，重开应用后进入该项目会话。
 2. 在对话的 **⋯ → 插件 → 模型工作台** 打开侧栏。概览中的插件菜单和侧栏的 **+** 菜单也可以打开。也可让模型调用 `open_model_desk`。Antigravity 会按需读取工具定义，并可能在首次调用时弹出工具使用确认。
