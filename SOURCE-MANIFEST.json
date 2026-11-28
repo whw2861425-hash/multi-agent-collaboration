@@ -1,8 +1,8 @@
 {
   "project": "多agent协作",
   "license": "MIT",
-  "release_date": "2026-11-27",
-  "scope": "Git source blobs (archive/index bytes, before checkout line-ending conversion); excludes this manifest and ignored runtime data.",
+  "release_date": "2026-11-28",
+  "scope": "Git source blob bytes, before line-ending conversion. Use git -c core.autocrlf=false archive for matching archive bytes. Excludes this manifest, local backups and ignored runtime data.",
   "files": [
     {
       "path": ".gitattributes",
@@ -76,13 +76,13 @@
     },
     {
       "path": ".local-worker/agent-runtime/record-protection.cjs",
-      "sha256": "19d5b7fa4e8096f9aed38a902e378075f5ac26e1838bfef7f50b82171d8102ff",
-      "bytes": 5363
+      "sha256": "f69cc21120e7bd42cfc345564d98552c6eb964310701274f537f06d21e71fca5",
+      "bytes": 5534
     },
     {
       "path": ".local-worker/agent-runtime/run-antigravity.mjs",
-      "sha256": "6a8e90bbf6a498a27637df3c8eb91a1312933e1748e0e1c224b96a47393c9f41",
-      "bytes": 10705
+      "sha256": "417cafa4e1471e5f8458a566bc8470be8b03722f159ffdfbab8f621ee2c206a4",
+      "bytes": 20661
     },
     {
       "path": ".local-worker/agent-runtime/run-dsh.mjs",
@@ -135,9 +135,14 @@
       "bytes": 3
     },
     {
+      "path": ".local-worker/antigravity_mcp_app.py",
+      "sha256": "b07c8048fe4c71d4e4922b3169cb504ab66aace6d9db557ed16056cb376a8bb0",
+      "bytes": 1780
+    },
+    {
       "path": ".local-worker/antigravity_worker.py",
-      "sha256": "c5132edcd4b7e494800b349b9165a484e49101ef99e3bbe19671fb6f38d066ef",
-      "bytes": 20832
+      "sha256": "7594cf95df10f6cac666b29c7e1b14a357434e9c57e918cf0550c124afbbfbb8",
+      "bytes": 31972
     },
     {
       "path": ".local-worker/approved_plan.py",
@@ -151,13 +156,18 @@
     },
     {
       "path": ".local-worker/brain_gateway.py",
-      "sha256": "c8b2bb692ae166ccd9d5855b39d4da1256a94b1eae4d2e62a290871991742a04",
-      "bytes": 57720
+      "sha256": "cb31756147f16c49e04a2d74e21fc9dc22e21d90d83c06c4b66b8e40d5f96fa2",
+      "bytes": 60871
+    },
+    {
+      "path": ".local-worker/brain_host_adapters.py",
+      "sha256": "de19894aaf3f11d201a6864559be6654155e96320db3ba60b6000699be305112",
+      "bytes": 6204
     },
     {
       "path": ".local-worker/brain_mcp_server.py",
-      "sha256": "3e3f9a4fc669027e0b5a7e9014f129c4da6fb30b5128db4299e851cdb2b8e63b",
-      "bytes": 48812
+      "sha256": "57cc80657f33eae7ee04e2c4e9ebe6fab018b4eb8ae8d1a14833b76de7e5b077",
+      "bytes": 49781
     },
     {
       "path": ".local-worker/brain_plan.py",
@@ -185,9 +195,14 @@
       "bytes": 834
     },
     {
+      "path": ".local-worker/codex_brain_app.py",
+      "sha256": "4f3dc8dd51a11c9b21ab83c06b6b3e766d5cf055b4a088fb3191ada956ad1db1",
+      "bytes": 1801
+    },
+    {
       "path": ".local-worker/codex_mcp_server.py",
-      "sha256": "be36e050e120e7961432e76ade300981e953f11418dae6760f70d4059a05ae35",
-      "bytes": 28785
+      "sha256": "4c0386d0296fc0e3f714e7383eb19d47057deb0ea7302a8227bc3981f3a4be31",
+      "bytes": 14638
     },
     {
       "path": ".local-worker/codex_usage.py",
@@ -196,13 +211,13 @@
     },
     {
       "path": ".local-worker/codex_worker.py",
-      "sha256": "4d46cc05a4afd12e3a3197a9669f0dc6bb53d02905e1d8a2c4297f06f118fe15",
-      "bytes": 25266
+      "sha256": "ccae05945279bba19375f2c80a4877dfbe8da2983aa367b7c09385a81aa6985f",
+      "bytes": 25623
     },
     {
       "path": ".local-worker/collaboration_status.py",
-      "sha256": "5c3160b0c1166f67caed2efcbb08a2669b22ad5e3ce18051732f1cca6927371d",
-      "bytes": 4023
+      "sha256": "131934257864b99227f38f87c54a7371aaa1cc122693c30f84ce07b830b8e9f0",
+      "bytes": 6926
     },
     {
       "path": ".local-worker/completion_host.py",
@@ -241,13 +256,8 @@
     },
     {
       "path": ".local-worker/dsh_brain_desktop.py",
-      "sha256": "8352d255e34212bd04a5d72a6798d7403dc59657a66281703b3156db8ae38148",
-      "bytes": 40190
-    },
-    {
-      "path": ".local-worker/dsh_brain_desktop.py.bak-20261126",
-      "sha256": "14ce943fe1e0bd7ac7003bacf82cf338321402db318f4567379a76147762ddb8",
-      "bytes": 33115
+      "sha256": "eadbd1409a1b4065dfc1b815a6bd55b892a0ed01d82823409aef64efd92f8f8f",
+      "bytes": 40215
     },
     {
       "path": ".local-worker/dsh_brain_install_helper.py",
@@ -266,8 +276,8 @@
     },
     {
       "path": ".local-worker/dsh_worker.py",
-      "sha256": "2ad32d307956219cc2d6d1d100f79bcfd6a3f5b593f8347b07d6661c654ae105",
-      "bytes": 54186
+      "sha256": "1a9dea09459192822747d4f6f7b7b08eeb5b616724e43eb3ef12dd9d63bb93eb",
+      "bytes": 54579
     },
     {
       "path": ".local-worker/empty.env",
@@ -281,13 +291,13 @@
     },
     {
       "path": ".local-worker/endpoint_readiness.py",
-      "sha256": "3b8e3305267ca402fa515ee0341158c6e9f59323d0eb5ed6e2a7e07437ec41a5",
-      "bytes": 11141
+      "sha256": "1b4333ee56a81349a9c13ba18cad6e630f5b6fa10f933d7d19ff59dd07db1d25",
+      "bytes": 17224
     },
     {
       "path": ".local-worker/execution_endpoints.py",
-      "sha256": "c55e15fa824bfdcf683c692949b6087266be6d8630107d82a86fc2901c499147",
-      "bytes": 12416
+      "sha256": "af9d5fdbbb79f3293d3e8afe50d9ea701c2596fc45303564c471170fbde51d4e",
+      "bytes": 23555
     },
     {
       "path": ".local-worker/execution_engines.py",
@@ -296,8 +306,8 @@
     },
     {
       "path": ".local-worker/execution_resources.py",
-      "sha256": "273c5913b759180c412725fb6347ea00fa5d13ee17a6fd59a847705f4c62bece",
-      "bytes": 10087
+      "sha256": "91a727d7bb4b14b0ee1677ae3c7317f188ba189d87290b279d1f4147baf91a8a",
+      "bytes": 33646
     },
     {
       "path": ".local-worker/execution_result.py",
@@ -316,8 +326,8 @@
     },
     {
       "path": ".local-worker/failure_classification.py",
-      "sha256": "10b23360dfd7ef54d9085f1c380ab91760e238b6b0141d4cddcf8dfde81c4013",
-      "bytes": 24355
+      "sha256": "8033e122f09199c3a2cf860163d3338a648ad60f006a2df5ce242fa15dea9781",
+      "bytes": 28049
     },
     {
       "path": ".local-worker/folder_picker.py",
@@ -366,13 +376,13 @@
     },
     {
       "path": ".local-worker/model_registry.py",
-      "sha256": "47c93850be174ff29af03e5ad68c0a99b11a2340a03701cb221eaeb4f63eaf6b",
-      "bytes": 31127
+      "sha256": "70f779a520944ca98ddaf87fba51cd691286db0cc3a5c734bfda377a7409c98f",
+      "bytes": 35980
     },
     {
       "path": ".local-worker/model_router.py",
-      "sha256": "a5833818264ff711fffdd379d35be947703eeba7c0ba87d9dc87f08c92e6bd65",
-      "bytes": 38391
+      "sha256": "4082e294c229a9e43416c23d1296b650bd95273e3a1a5648c2e1327728b74943",
+      "bytes": 67271
     },
     {
       "path": ".local-worker/model_scope.py",
@@ -381,8 +391,8 @@
     },
     {
       "path": ".local-worker/panel/app.js",
-      "sha256": "5756e8b83b569d50fd94a078f8742ada3c992b1f070225a483274feacfa17ce5",
-      "bytes": 214511
+      "sha256": "c835e25d0258123851ab4332e81cac4715e493f8cfd9ab118addffcef79bcf89",
+      "bytes": 256907
     },
     {
       "path": ".local-worker/panel/approved-plan.js",
@@ -391,8 +401,8 @@
     },
     {
       "path": ".local-worker/panel/codex-bridge.js",
-      "sha256": "39e63b448199bfe6cd9dfc63f9050a8e949b149a507502674e005a1371861c63",
-      "bytes": 5309
+      "sha256": "0d74c96f480e0aa0c0ef20a756299beec483e00c37148ad48c5ad50f82e78218",
+      "bytes": 5457
     },
     {
       "path": ".local-worker/panel/execution-result.css",
@@ -406,8 +416,8 @@
     },
     {
       "path": ".local-worker/panel/index.html",
-      "sha256": "beef9717d580aaf3d06acada3d180691040d164cec8efe1e6dbb979aca0a331c",
-      "bytes": 59023
+      "sha256": "eb0b50fdb81c1b6fd46c108c959145bd51381ecf4da61905823d7928fef6d4ff",
+      "bytes": 61385
     },
     {
       "path": ".local-worker/panel/integration-queue.css",
@@ -431,8 +441,8 @@
     },
     {
       "path": ".local-worker/panel/style.css",
-      "sha256": "169168157bb75048d2c345a0ce8cb6ef38ffcf04c250abf664b3a660a0c60cc7",
-      "bytes": 65313
+      "sha256": "1736ebb8f08b6b4d98423823c62c7fbf852c67861c29e54d713a8c14497ad6c4",
+      "bytes": 69458
     },
     {
       "path": ".local-worker/panel/task-graph.css",
@@ -456,8 +466,8 @@
     },
     {
       "path": ".local-worker/panel_server.py",
-      "sha256": "bf1b9669b96dc899360b94fc8e872ba191e2ed4391fb54689aa832ff3fbc7801",
-      "bytes": 189328
+      "sha256": "ff172510ce4fd5dc27fb53e3aba6638cb8807792b07c15436e338675ec54f030",
+      "bytes": 233018
     },
     {
       "path": ".local-worker/panel_service.py",
@@ -471,8 +481,8 @@
     },
     {
       "path": ".local-worker/pi_worker.py",
-      "sha256": "10ad128dbbff294e24b370e537f57328c927d5dfab1a03638362b3bb02f71453",
-      "bytes": 13339
+      "sha256": "76e03a609c6d9ca1ae6fd8c7e3238fb641046516f9f1bf9184d638a9a4cfb999",
+      "bytes": 13383
     },
     {
       "path": ".local-worker/pick_project_folder.ps1",
@@ -488,11 +498,6 @@
       "path": ".local-worker/preset_runtime.py",
       "sha256": "26c724d690c6f7258139a833f3895df7496c76043891eedcf516485adf330755",
       "bytes": 14022
-    },
-    {
-      "path": ".local-worker/preset_runtime.py.bak-20261126",
-      "sha256": "dbde578742f8e1205e39bc06e8f14d3c403f8e7c5db0fce04d44d6e1139f406a",
-      "bytes": 13560
     },
     {
       "path": ".local-worker/process_identity.py",
@@ -661,8 +666,8 @@
     },
     {
       "path": ".local-worker/tests/fixtures/antigravity-acpx.mjs",
-      "sha256": "27daf3346daba8239947b784e197d959c113868c26f162ebe998ecc3760ea9f0",
-      "bytes": 9059
+      "sha256": "9b1a3eafc9b612549b016b352c6ec23c25b9d28c17b93fda64110509b66c784d",
+      "bytes": 12822
     },
     {
       "path": ".local-worker/tests/goals-progress-checks/check_goals_progress.cjs",
@@ -715,9 +720,14 @@
       "bytes": 7447
     },
     {
+      "path": ".local-worker/tests/test_antigravity_mcp_app.py",
+      "sha256": "dc685ff0b686fac0f022b2293fd34c8aa6272a38b7d99e30cbbdfa08f0341dd1",
+      "bytes": 7675
+    },
+    {
       "path": ".local-worker/tests/test_antigravity_worker.py",
-      "sha256": "80002c442ee241f9513224fcc3ee2331eb4c3f1a85bd52b73468428a0a317881",
-      "bytes": 16553
+      "sha256": "8c7e95331755456e610850527eee51d385420c888ac41c1cb9450b41c6e58e69",
+      "bytes": 29927
     },
     {
       "path": ".local-worker/tests/test_approved_plan.py",
@@ -745,14 +755,19 @@
       "bytes": 37551
     },
     {
+      "path": ".local-worker/tests/test_brain_host_decoupling.py",
+      "sha256": "7c6c22f6a1617d1638751aad2f832c9ca1a8f87f19beaffe8df26f4e63b5e7c5",
+      "bytes": 23008
+    },
+    {
       "path": ".local-worker/tests/test_brain_http.py",
       "sha256": "ea0d1345e442ae6ae8c617665d36d5aa08cfe07d6005a2bd3185d091199c919d",
       "bytes": 16434
     },
     {
       "path": ".local-worker/tests/test_brain_mcp_server.py",
-      "sha256": "47c14f3927fe2a981a79eb0f6752e040224df43c2c3035fa5389cc0ab73bb6f6",
-      "bytes": 33077
+      "sha256": "57f53e4a960862fbd93e3fd463bb6b790bd6e7f3b41a08e3f7d5a2bd5be6a7e8",
+      "bytes": 71956
     },
     {
       "path": ".local-worker/tests/test_brain_ownership.py",
@@ -806,8 +821,8 @@
     },
     {
       "path": ".local-worker/tests/test_collaboration_status.py",
-      "sha256": "74ae549e130e8f23c1de70f44952d46ee06b4077fd9839527a896cf207c5a58f",
-      "bytes": 4421
+      "sha256": "85b8106db0440c7380c71aa58aafb35957d4a1c486b90dc1b7ff79063e98e136",
+      "bytes": 6992
     },
     {
       "path": ".local-worker/tests/test_completion_host.py",
@@ -856,8 +871,8 @@
     },
     {
       "path": ".local-worker/tests/test_dsh.py",
-      "sha256": "b7054eddeb496be0c182b60c58437d5242d5ebbcb546d2907e786484681438cb",
-      "bytes": 23465
+      "sha256": "ccf365713770ed368a9d72b2b3a42cc16991be78b6040e0a47447442b10f8408",
+      "bytes": 23754
     },
     {
       "path": ".local-worker/tests/test_dsh_account.cjs",
@@ -916,13 +931,13 @@
     },
     {
       "path": ".local-worker/tests/test_endpoint_cards.cjs",
-      "sha256": "cc41a802ef6a2cd693d3afc3d16e54512be20b08cf2bfa24e1a370412430e234",
-      "bytes": 18579
+      "sha256": "7fa231e6b0b74b73ba0a788b9618c3557b620f7ac9993f6d40c21534e8ec7f15",
+      "bytes": 18995
     },
     {
       "path": ".local-worker/tests/test_endpoint_readiness.py",
-      "sha256": "955f8b16b9a9a127f8a72fa1fb4b581d2b08a926c6e231919a75bb436fb92355",
-      "bytes": 15001
+      "sha256": "f4711a33713203cdae086aed4f3aa08d316a7ae9c1bea9a7daee2cfafc7dde61",
+      "bytes": 21288
     },
     {
       "path": ".local-worker/tests/test_endpoint_readiness_protocol.py",
@@ -931,8 +946,8 @@
     },
     {
       "path": ".local-worker/tests/test_execution_endpoints.py",
-      "sha256": "039b3064dca9cf74a74dc53ae5104462fc630c6f9b8e586a8c2ebbfc004ca305",
-      "bytes": 16802
+      "sha256": "950385ce905d30ad21b60ddb877ae0133dabebfdef9eca508bb249821e99bf6c",
+      "bytes": 50131
     },
     {
       "path": ".local-worker/tests/test_execution_engines.py",
@@ -991,8 +1006,8 @@
     },
     {
       "path": ".local-worker/tests/test_host_balance_ui.cjs",
-      "sha256": "10512ed9ddf600640bb7cf8721da4bf296e26b09278763d18ab0b2969bacf02e",
-      "bytes": 6491
+      "sha256": "1d2c1f467d3504f55f4f39fb0a8c55d852a46da0cba6a459cb5bbaf49525df56",
+      "bytes": 6557
     },
     {
       "path": ".local-worker/tests/test_integration_acceptance_gateway.py",
@@ -1056,8 +1071,8 @@
     },
     {
       "path": ".local-worker/tests/test_native_workspace_binding.py",
-      "sha256": "e9b7c5dda55b8c81a3b236d5d564908cc844056acc1aadd65230f4487e4cb3e4",
-      "bytes": 20952
+      "sha256": "7f9ea3f1b5e4d4628d47524d0f27471cb85cc669c25ea3c6b9c2476ad9190d04",
+      "bytes": 21035
     },
     {
       "path": ".local-worker/tests/test_opensource_bootstrap.py",
@@ -1071,13 +1086,13 @@
     },
     {
       "path": ".local-worker/tests/test_panel_guide.cjs",
-      "sha256": "80029639250e2c6157ef705cc2402fd7bbd5cd4855ad54f0f9d0d3c1a998d57b",
-      "bytes": 19488
+      "sha256": "208e340fb056899b71b08b93259024e6b16b6990a26922985e82c4e48e9f9d07",
+      "bytes": 19620
     },
     {
       "path": ".local-worker/tests/test_panel_lifecycle.cjs",
-      "sha256": "de04f77009ad8a6292c6a36acffc10103c62b8584e88d37601ad18fef844b0dc",
-      "bytes": 31798
+      "sha256": "4c90660cfbdc14d4d3f70f1956d63678c2f3f8d55715e12b41d0075ce49f0b92",
+      "bytes": 34228
     },
     {
       "path": ".local-worker/tests/test_panel_observability.py",
@@ -1191,8 +1206,8 @@
     },
     {
       "path": ".local-worker/tests/test_record_protection.cjs",
-      "sha256": "d4e20fcc0140d0707b20fab241e2ebb405418a4cb7a4427046a955cf7dda455d",
-      "bytes": 20668
+      "sha256": "d12f37c70febe1b0ba81e36f57bcdfd97a325226395a72cc026a4f584d8260bc",
+      "bytes": 21579
     },
     {
       "path": ".local-worker/tests/test_record_protection.py",
@@ -1201,8 +1216,8 @@
     },
     {
       "path": ".local-worker/tests/test_record_protection_runtime.cjs",
-      "sha256": "aad3d35396e9a0528cbc49f0dbd2c19f801d24ae5e0b7c53cc2c811f4d7d509c",
-      "bytes": 28534
+      "sha256": "9a20bb5fad22ee050f1b5a151333c5941a2f269663ef41b9197612108e47166f",
+      "bytes": 28736
     },
     {
       "path": ".local-worker/tests/test_recovery_mcp_route.py",
@@ -1216,8 +1231,8 @@
     },
     {
       "path": ".local-worker/tests/test_router.py",
-      "sha256": "933e6a7555d1a51b55adda06d0c04a092bfc2df418bc7d46edd347824f93fac4",
-      "bytes": 17209
+      "sha256": "34df709f22dab137a1e68d7f06fef33b33de6e53402b8d47fc6334582ccab46b",
+      "bytes": 40839
     },
     {
       "path": ".local-worker/tests/test_session_recovery.py",
@@ -1420,6 +1435,11 @@
       "bytes": 48152
     },
     {
+      "path": ".local-worker/workbench_mcp_app.py",
+      "sha256": "598d78144c713434d1803a3828a85fee2495af267b5b075f75441be4709f56d0",
+      "bytes": 21954
+    },
+    {
       "path": ".local-worker/workbuddy_executor.py",
       "sha256": "c5fae37813d94ef4f0d834c33cdabfe2d836200a9bdc37ef3db98bed09e35105",
       "bytes": 33151
@@ -1556,8 +1576,8 @@
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR.md",
-      "sha256": "b9a1775c07ff9911457d4121dd38f1052e4038ca06fc6e0ba21a6da01628eb7e",
-      "bytes": 17381
+      "sha256": "b6be8af6c057cb4ffcb44a3fb133121d3a427ae4d1023de7d9282aea34d0bcb6",
+      "bytes": 20058
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR_PLAN.md",
@@ -1586,8 +1606,8 @@
     },
     {
       "path": "docs/CROSS_HOST_FEATURES.md",
-      "sha256": "f1b1aade9c6312edb694fde570eb24d37c782a5d584a963f3248425b073fb20a",
-      "bytes": 33348
+      "sha256": "4e79fc0d92cd43475afdace273fc35fe84e33ea0a28a51eda2c0c2ea38b1e3bd",
+      "bytes": 38472
     },
     {
       "path": "docs/DSH_BRAIN_PLUGIN.md",
@@ -1691,8 +1711,8 @@
     },
     {
       "path": "docs/MAIN_BRAIN_CORE.md",
-      "sha256": "427328b1d00bcd2696ea66b6bca5121ebb3252ebf4f9fe4292f28e5f90912783",
-      "bytes": 16140
+      "sha256": "fafd8a8af97a68928c7606fde40e10e45652bec86b1289fa81576af8dd0316ae",
+      "bytes": 19002
     },
     {
       "path": "docs/PANEL_STARTUP.md",
@@ -1701,8 +1721,8 @@
     },
     {
       "path": "docs/PARALLEL_EXECUTION.md",
-      "sha256": "c8abc98f1fb8eff6e5c241f9352d80cf1a7bc1246c400b720a982670bb999eea",
-      "bytes": 17607
+      "sha256": "1f7645ac163fe017bfb58ea9b8cbf8ee35dc996d3bb4424cc40b7fc2143e9f4e",
+      "bytes": 18280
     },
     {
       "path": "docs/PARALLEL_NATIVE_WIRING_CHECKLIST.md",
@@ -1786,8 +1806,8 @@
     },
     {
       "path": "docs/USAGE.md",
-      "sha256": "89ed28990af0f2ddf61ee2bf07e9113ab6ddc5b76f7eb4892d3fd49a62270eed",
-      "bytes": 10007
+      "sha256": "cb7873fc6ce7a1ba7ac7ced78e13d44199531538f6159f56e7ab18489c04a882",
+      "bytes": 15682
     },
     {
       "path": "docs/WORKBUDDY_EXECUTOR.md",
@@ -1798,6 +1818,26 @@
       "path": "docs/ZCODE_EXECUTOR.md",
       "sha256": "968930c98299698bf68be2c39bcdf0d9a884e5fa676fda050c4918f68a99bf7a",
       "bytes": 10511
+    },
+    {
+      "path": "integrations/antigravity/README.md",
+      "sha256": "9fe6d6730079ae22cbfbf650674d9c50b53ea3586c1272b83769b75b87158ad2",
+      "bytes": 9702
+    },
+    {
+      "path": "integrations/antigravity/prepare_modeldesk.py",
+      "sha256": "fc0bf191de402324bf8b6df97093a3f0407a1c83e1772c3bea9ac8edde9d1141",
+      "bytes": 26145
+    },
+    {
+      "path": "integrations/codex-brain/README.md",
+      "sha256": "be44a3569e5cfaff2bd4e7b98965d67000d70c250052824ada5f8a3801ca4198",
+      "bytes": 3637
+    },
+    {
+      "path": "integrations/codex-brain/prepare_codex_brain.py",
+      "sha256": "a014798d1c27dcb716a8bfcac7239e53b5bef002c3b4cfafc79175d27910fe69",
+      "bytes": 24773
     },
     {
       "path": "integrations/dsh-brain/LICENSE",
@@ -1826,8 +1866,8 @@
     },
     {
       "path": "integrations/dsh-brain/dsh_brain_desktop.py",
-      "sha256": "8352d255e34212bd04a5d72a6798d7403dc59657a66281703b3156db8ae38148",
-      "bytes": 40190
+      "sha256": "eadbd1409a1b4065dfc1b815a6bd55b892a0ed01d82823409aef64efd92f8f8f",
+      "bytes": 40215
     },
     {
       "path": "integrations/dsh-brain/dsh_brain_plugin.py",
@@ -1930,24 +1970,9 @@
       "bytes": 2281
     },
     {
-      "path": "打开模型工作台.cmd.bak-20261125",
-      "sha256": "47bdb43bcc0a30b3fb35d1f5b1590e3b190e9f5ffe1b3573393f9e950f0938e8",
-      "bytes": 620
-    },
-    {
       "path": "打开模型工作台.ps1",
       "sha256": "0c50e434fb76c7c8ab5174dbd548b89134c517ca3311fdcee2b64addeb2b55b0",
       "bytes": 1101
-    },
-    {
-      "path": "打开模型工作台.ps1.bak-20261125",
-      "sha256": "937962c285686e465983035193ea8a6485c033326715d5b586894a15f61d6f36",
-      "bytes": 4593
-    },
-    {
-      "path": "打开模型工作台.ps1.pre-powershell-bootstrap.bak",
-      "sha256": "c4d9785488bf5ed81037ec4f1fddd2eac089490dfa860cc782269948d1ce1184",
-      "bytes": 1658
     }
   ]
 }

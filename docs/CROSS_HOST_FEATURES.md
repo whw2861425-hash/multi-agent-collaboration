@@ -8,7 +8,7 @@
 - **宿主适配器注册表（`.local-worker/brain_host_adapters.py`）**：将 `brain_mcp_server.py` 中原先按 `dsh` / `antigravity` 硬编码的扩展分支收敛为声明式适配器注册（`dsh`：唤醒钩子；`codex`：协商 `openai/ui` 只读面板 `codex_brain_app.py`；`antigravity`：协商 `com.google.antigravity/ui` 侧栏 `antigravity_mcp_app.py`；未知宿主自动回退为纯宿主中立工具），并在 `configure_context` 对错配的完成通知宿主保持 fail-closed 拒绝。
 - **三端独立插件包**：
   - **DSH**：`integrations/dsh-brain/`（既有 11 文件 Cordis 插件，保持兼容）。
-  - **Codex**：新增 `integrations/codex-brain/prepare_codex_brain.py` 与 [README](../integrations/codex-brain/README.md)，生成独立项目范围插件包（`plugin.json`、`mcp_config.json`、`codex_mcp.toml`、`skills/model-desk-brain/SKILL.md`、`README.md`），通过 `brain_mcp_server.py --host codex` 直接完成预检、派发、交付、独立验收、整改与集成，不再耦合全局 `AGENTS.md` 或 CLI 脚本。
+  - **Codex**：`integrations/codex-brain/prepare_codex_brain.py` 生成独立项目范围插件包。`.codex-plugin/plugin.json` 指向 `.mcp.json` 和技能目录，通过 `brain_mcp_server.py --host codex` 提供预检、派发、交付、独立验收、整改与集成。另附独立 MCP 配置用的 `codex_mcp.toml`。参见 [Codex 主脑插件](../integrations/codex-brain/README.md)。
   - **Antigravity**：升级 `integrations/antigravity/prepare_modeldesk.py` 的 `--plugin-output`，生成完整自包含插件包（`plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/model-desk-brain/SKILL.md`、`README.md`），彻底解除 `antigravity_mcp_app.py` 对 `codex_mcp_server.py` 的导入依赖。
 - **验证边界**：离线回归覆盖模块零跨宿主导入断言、三宿主独立插件配置生成与原子回滚、三宿主完整 mock 派发/状态/交付/独立验收闭环及跨宿主所有权隔离；不代表三端桌面原生 GUI 人工点验已完成，原生会话核实与 Codex/Antigravity 原生完成唤醒仍如实保持未支持。
 
@@ -204,7 +204,7 @@ Codex/DSH 的正式主脑工具同时提供 `brain_finalize`、`brain_integrate`
 
 绿色表示本轮预检有明确项目、开关可读且开启、所需责任绑定可用、有当前范围内的可派发候选。灰色表示关闭，黄色表示已连接/本地链路可用但没有可派发候选，红色表示预检失败。开关开启本身不足以显示绿色。
 
-Codex 沿用现有本地 CLI 派发，无需建立 DSH 使用的 broker 会话；项目来自受信调用目录，不能声称宿主二次核实。DSH 需要原生会话绑定及 broker 连接。二者都不因信号声称已实测模型 API 可达、任务成功或质量保证。只在首次回复及状态变化时显示，不每轮重复。
+Codex CLI 从受信调用目录读取项目，优先使用同一安装中运行的工作台后台候选。后台未运行或旧后台尚未提供候选读取接口时，状态行标记为本进程预检。DSH 通过原生会话绑定和 broker 连接读取同一候选解析器的结果。状态行仅在首次回复及状态变化时显示，实际派发与执行模型 API 另有验证。
 
 回复提示由模型遵循指令输出，不是宿主强制渲染层。插件/规则完全未加载时无法保证提示出现；没有看到状态行，不应默认架构正确加载。Codex 全局规则更新后应新建聊天验证，旧聊天不承诺自动重载；用户可以在旧聊天明确要求重新预检。
 

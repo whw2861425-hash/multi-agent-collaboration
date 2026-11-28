@@ -3470,6 +3470,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ready":
                 return self.send_json({"service": "model-desk", "ready": True,
                                        "workspace": str(HERE.parent),"approved_plan_notifications":1})
+            if path == "/api/collaboration-status":
+                from collaboration_status import public_candidates
+                return self.send_json({"service": "model-desk", "workspace": str(HERE.parent),
+                                       "candidates": public_candidates(workflow_settings.snapshot())})
             if path == "/api/session":
                 return self.send_json({"token": TOKEN})
             if path == "/api/state":

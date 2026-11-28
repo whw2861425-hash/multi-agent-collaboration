@@ -100,7 +100,9 @@ test('header guide entry and guide dialog include all six required sections and 
   assert.match(dialogHtml, /Git 仓库根目录/);
   assert.match(dialogHtml, /保持串行/);
   assert.match(dialogHtml, /DSH 主脑插件/);
-  assert.match(dialogHtml, /不会自动.*启动服务|不自动.*启动服务/);
+  const dshHtml = extractSectionById(dialogHtml, 'guide-sec-dsh');
+  assert.match(dshHtml, /点击入口时.*按需启动或复用/);
+  assert.match(dshHtml, /导入插件与发现工具本身不会启动服务/);
 });
 
 test('onboarding banner, status legend and inline help cover required controls and aria attributes', () => {

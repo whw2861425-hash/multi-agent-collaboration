@@ -51,12 +51,15 @@ New-Item -ItemType Directory -Path $plugins -Force | Out-Null
   --plugin-output (Join-Path $plugins 'model-desk-codex-brain')
 ```
 
-生成的目录包含五个文件：
-- `plugin.json`：插件清单
-- `mcp_config.json`：标准 `mcpServers` JSON 配置
-- `codex_mcp.toml`：可直接合入 Codex MCP 配置的 TOML 片段
+生成的目录包含五个文件。
+
+- `.codex-plugin/plugin.json` 声明插件及其技能和 MCP 配置路径。
+- `.mcp.json` 由 Codex 加载插件时读取并注册主脑 MCP 服务。
+- `codex_mcp.toml` 供单独配置 MCP 服务使用。
 - `skills/model-desk-brain/SKILL.md`：主脑协作与独立验收指引
 - `README.md`：本机接入说明
+
+将输出目录加入 Codex 的本地插件市场后安装。旧版生成目录请重新生成到新位置，再更新市场条目的路径。
 
 ## 安全边界
 

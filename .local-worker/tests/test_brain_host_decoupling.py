@@ -289,8 +289,8 @@ class ThreeHostPluginWorkflowTests(unittest.TestCase):
         self.assertEqual(summary["host"], "codex")
         self.assertTrue(summary["mutations_allowed"])
         expected_files = {
-            plugin_dir / "plugin.json",
-            plugin_dir / "mcp_config.json",
+            plugin_dir / ".codex-plugin" / "plugin.json",
+            plugin_dir / ".mcp.json",
             plugin_dir / "codex_mcp.toml",
             plugin_dir / "skills" / "model-desk-brain" / "SKILL.md",
             plugin_dir / "README.md",
@@ -301,7 +301,10 @@ class ThreeHostPluginWorkflowTests(unittest.TestCase):
             self.assertTrue(raw.endswith(b"\n"))
             self.assertNotIn(b"\r\n", raw)
 
-        cfg = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
+        manifest = json.loads((plugin_dir / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["mcpServers"], "./.mcp.json")
+        self.assertEqual(manifest["skills"], "./skills/")
+        cfg = json.loads((plugin_dir / manifest["mcpServers"]).read_text(encoding="utf-8"))
         args = cfg["mcpServers"]["model_desk_brain"]["args"]
         self.assertEqual(args[args.index("--host") + 1], "codex")
         self.assertEqual(args[args.index("--role") + 1], "brain")

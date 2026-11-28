@@ -5,8 +5,8 @@ and either prints Codex MCP configuration (JSON + TOML) to stdout, exclusively
 creates one ``--output`` file (``.toml`` or ``.json``), or exclusively creates
 one standalone plugin directory via ``--plugin-output`` containing:
 
-* ``plugin.json``
-* ``mcp_config.json``
+* ``.codex-plugin/plugin.json``
+* ``.mcp.json``
 * ``codex_mcp.toml``
 * ``skills/model-desk-brain/SKILL.md``
 * ``README.md``
@@ -30,7 +30,7 @@ HOST = "codex"
 ROLE = "brain"
 DEFAULT_SERVER_NAME = "model_desk_brain"
 DEFAULT_PLUGIN_NAME = "model-desk-codex-brain"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.1.1"
 PLUGIN_DESCRIPTION = (
     "Codex 独立主脑协作插件：通过宿主中立 MCP 完成预检、路由预览、异步派发、交付读取与独立验收。"
 )
@@ -219,13 +219,11 @@ def build_plugin_manifest(
         raise ConfigError("description 需要是非空说明字符串")
     return {
         "name": plugin_name,
-        "displayName": "模型工作台（Codex 主脑）",
-        "host": HOST,
         "version": version.strip(),
         "description": description.strip(),
-        "mcpConfig": "mcp_config.json",
-        "codexToml": "codex_mcp.toml",
-        "skill": "skills/model-desk-brain/SKILL.md",
+        "skills": "./skills/",
+        "mcpServers": "./.mcp.json",
+        "interface": {"displayName": "模型工作台（Codex 主脑）"},
     }
 
 
@@ -261,7 +259,8 @@ def build_readme_markdown(
         f"# {plugin_name}\n\n"
         f"本目录由 `integrations/codex-brain/prepare_codex_brain.py` 生成，用于将 Codex 作为独立主脑接入本机模型工作台（MCP 服务名：`{server_name}`）。\n\n"
         f"- {mode_note}\n"
-        "- 请先运行工作台启动脚本（例如 `.\\打开模型工作台.ps1 -NoBrowser`），再将 `codex_mcp.toml` 条目合入项目或本机 Codex MCP 配置。\n"
+        "- 从 Codex 本机插件目录加载此插件时，Codex 从 `.mcp.json` 注册 MCP 服务。单独配置 MCP 时可使用 `codex_mcp.toml`。\n"
+        "- 首次调用 `brain_preflight` 前，请先显式运行工作台启动脚本（例如 `.\\打开模型工作台.ps1 -NoBrowser`）。\n"
         "- 完整工作流指引见 `skills/model-desk-brain/SKILL.md`。\n"
         "- 请勿将包含本机绝对路径与责任会话绑定的目录提交至 Git 仓库。\n"
     )
@@ -372,8 +371,8 @@ def write_plugin(
 ) -> dict:
     plugin_dir = _validate_plugin_output(plugin_output)
     files_spec = [
-        ("plugin_json", plugin_dir / "plugin.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
-        ("mcp_config", plugin_dir / "mcp_config.json", (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
+        ("plugin_json", plugin_dir / ".codex-plugin" / "plugin.json", (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
+        ("mcp_config", plugin_dir / ".mcp.json", (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")),
         ("codex_toml", plugin_dir / "codex_mcp.toml", render_codex_toml(config, server_name).encode("utf-8")),
         ("skill_md", plugin_dir / "skills" / "model-desk-brain" / "SKILL.md", build_skill_markdown(server_name).encode("utf-8")),
         ("readme_md", plugin_dir / "README.md", build_readme_markdown(
@@ -392,7 +391,7 @@ def write_plugin(
         except FileExistsError:
             raise FileExistsError(f"输出目录已存在，拒绝覆盖：{plugin_dir}") from None
         created_dirs.append(plugin_dir)
-        for rel_dir in (plugin_dir / "skills", plugin_dir / "skills" / "model-desk-brain"):
+        for rel_dir in (plugin_dir / ".codex-plugin", plugin_dir / "skills", plugin_dir / "skills" / "model-desk-brain"):
             os.mkdir(rel_dir)
             created_dirs.append(rel_dir)
         for key, file_path, payload in files_spec:
