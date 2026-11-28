@@ -4,13 +4,13 @@
 
 写代码、反复测试、整理文件，往往会消耗大量主脑额度。换用本地模型或低成本模型后，又需要人来回补充要求、追踪进度、检查结果。
 
-工作台由 Codex 或 DSH 主脑理解需求、判断风险、选择执行端并独立验收。Pi、DSH、WorkBuddy、ZCode 和 Antigravity 分别提供调查、实现和测试所需的执行能力。
+工作台支持 Codex、DSH、Antigravity 三种原生主脑，由主脑理解需求、判断风险、选择执行端并独立验收。Pi、DSH、WorkBuddy、ZCode 和 Antigravity 分别提供调查、实现和测试所需的执行能力；Antigravity 既可作为主脑，也可作为隔离执行端，两者入口相互分离、互不影响。
 
 ## 用你已有的模型和账户，组织一套协作流程
 
 | 角色 | 当前支持 | 负责什么 |
 | --- | --- | --- |
-| 主脑 | Codex、DSH | 理解需求、拆分任务、派发、独立验收与整改判断 |
+| 主脑 | Codex、DSH、Antigravity（工作区插件） | 理解需求、拆分任务、派发、独立验收与整改判断；三者原生入口不同，分别经 Codex 本地插件、DSH desktop 插件 profile 与 Antigravity 项目工作区配置/插件接入 |
 | 执行端 | Pi Agent、DeepSeek Harness、WorkBuddy、ZCode、Antigravity | 调查、设计、实现、测试与修正 |
 | 模型来源 | 自建/本地服务、付费 API、WorkBuddy / ZCode / Antigravity 登录账户内置模型 | 根据任务和账户条件选择，保留各自的费用与授权边界 |
 
@@ -28,11 +28,20 @@
 - **等待期间释放主脑。** 在已验证的本机桌面通知链路中，主脑订阅任务后结束当前回合，任务结束再回到原聊天验收，减少重复轮询。
 - **让协作状态与结果可见。** 首轮回复展示真实预检信号；每个项目保留自己的任务、执行、验收和整改记录，区分“执行结束”和“验收通过”。
 
+## 三个主脑插件（彼此解耦）
+
+Codex、DSH、Antigravity 三种主脑各自提供独立插件，目录分别为 [integrations/codex-brain](integrations/codex-brain/README.md)、[integrations/dsh-brain](integrations/dsh-brain/README.md) 和 [integrations/antigravity](integrations/antigravity/README.md)。
+
+- **共用一个宿主中立核心。** 三个插件都复用工作台 `.local-worker/brain_mcp_server.py` 核心，只通过各自适配层接入对应宿主；彼此不依赖对方的全局规则、CLI 配置或模块，可以单独安装、单独启用、单独卸载。
+- **各宿主入口不同。** Codex 用 `prepare_codex_brain.py` 生成独立 MCP 插件目录；DSH 用 `dsh-brain` 包内 `tools/cli.cjs` 或 `.local-worker/dsh_brain_desktop.py` 走 prepare / check / install；Antigravity 用 `prepare_modeldesk.py` 生成项目 `.agents/mcp_config.json` 或 `.agents/plugins/<name>/` 工作区插件。
+- **共同安全边界。** 不自动启动服务、不修改宿主全局配置、项目范围隔离；默认只读 `unknown`，显式 `user_bound` 绑定后才允许派发/验收/整改；DSH 侧栏只打开工作台，不执行安装。
+- 结构、命令与验证范围详见 [主脑插件说明](docs/BRAIN_PLUGINS.md) 与三个插件各自的 README。
+
 ## 把安装交给你的 Agent
 
 将仓库链接和 [Agent 下载安装指南](docs/AGENT_INSTALL.md) 发给你的 Agent，即可按本机环境检查依赖、选择主脑与执行端、安装并逐层验收。
 
-[详细安装](docs/INSTALL.md) · [DSH 主脑](docs/DSH_USAGE.md) · [WorkBuddy 执行端](docs/WORKBUDDY_EXECUTOR.md) · [ZCode 执行端](docs/ZCODE_EXECUTOR.md) · [更新记录](CHANGELOG.md)
+[详细安装](docs/INSTALL.md) · [主脑插件](docs/BRAIN_PLUGINS.md) · [DSH 主脑](docs/DSH_USAGE.md) · [WorkBuddy 执行端](docs/WORKBUDDY_EXECUTOR.md) · [ZCode 执行端](docs/ZCODE_EXECUTOR.md) · [更新记录](CHANGELOG.md)
 
 本地面板只监听 `127.0.0.1`；配置在本机管理，API 密钥用 Windows DPAPI 加密，任务记录写入各项目自己的 `.model-desk/`。调用云模型时，任务内容仍按所选服务发送。
 
@@ -46,6 +55,7 @@
 - 执行端已适配 **Pi 1.3.0**、经适配的 DSH 安装及 **WorkBuddy 5.8.2 / 5.8.3 / 5.9.2 / 5.9.3**、**ZCode 3.16.3**。WorkBuddy 5.8.3、5.9.2 和 5.9.3 有限定范围真实任务验收，其他安装需自行验证。Pi 包名或版本不符会被判定为「不可用」；DSH 的能力验证与实际安装身份绑定，不会自动换引擎。
 - 不承诺任何固定的额度节省，也不承诺输出质量等同 GPT 或其他模型。用量与费用取决于你的模型、提示和任务，面板里的数字是记账与核对，不是保证。
 - 「原生入口/按钮/侧栏可见性」需要使用者本人在自己的界面里确认，本仓库不做保证。
+- 三个主脑插件是源码候选：DSH 为 0.2.20 源码包，Codex / Antigravity 为源码候选；真实宿主安装、原生侧栏/插件可见性和本机账户权限需使用者自行确认，不能把离线检查当作实机通过。
 - 通知/等待链路（`--notify-on-completion`）依赖本机桌面环境，**新用户需要按 `docs/INSTALL.md` 自行验证**；原作者机器上的验证不能当作通用保证。
 - 已接入有限并行，默认并发 1；相同账户/后端互斥，非隔离编辑任务受项目占用约束。隔离 worktree 不等于操作系统权限隔离。多前置分支自动集成已有离线链路检查，最近真实业务复验仍受执行端 Git 操作拒绝阻断，不能称整体实机通过。WorkBuddy 主脑、Skill/外部连接器/嵌套代理/媒体工具尚未接入，积分余额未同步；DSH 原生 GUI 发起 WorkBuddy 尚未实测。
 - ZCode 适配依赖指定版本的非公开桌面服务与本机调试端口；新任务的文件、搜索、读图、公开网页与终端使用其原生工具，旧任务保留旧工具快照；子代理、后台工作流等并未全部开放。套餐额度可按模型刷新，逐任务费用与底层调用次数仍未知，强制金额/次数上限开启时拒绝执行；DSH 原生入口派发 ZCode 尚未实测。
