@@ -54,7 +54,16 @@ export function createAcpRuntime(options) {
     return options;
   };
   return {
-    ensureSession: async () => ({ backendSessionId: session }),
+    ensureSession: async () => {
+      assert.notEqual(job.action, 'finalize');
+      return { backendSessionId: session };
+    },
+    findSession: async ({ sessionKey, agent }) => {
+      assert.equal(job.action, 'finalize');
+      assert.equal(sessionKey, job.session_key);
+      assert.equal(agent, 'antigravity');
+      return { acpxRecordId: job.session_key, backendSessionId: session, cwd: job.cwd };
+    },
     getStatus: async () => ({
       models: {
         currentModelId,
@@ -119,7 +128,13 @@ export function createAcpRuntime(options) {
         throw new Error('unexpected config key: ' + key);
       },
     }),
-    close: async () => {},
+    close: async ({ handle, discardPersistentState }) => {
+      if (job.action === 'finalize') {
+        assert.equal(handle.backendSessionId, session);
+        assert.equal(discardPersistentState, true);
+        if (job.scenario === 'close_failed') throw new Error('fixture backend close refused');
+      }
+    },
     shutdown: async () => {},
     startTurn({ onPermissionRequest }) {
       const agents = path.join(job.profile, 'config');

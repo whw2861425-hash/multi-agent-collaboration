@@ -19,6 +19,7 @@ import endpoint_access
 import endpoint_readiness
 import execution_result
 import model_registry as registry
+import project_scope
 import record_protection
 import runtime_paths
 import task_workspace
@@ -475,6 +476,94 @@ def _configure_guard(profile):
     return hashlib.sha256(guard.read_bytes()).hexdigest()
 
 
+def _recovery_path(path, directory=False):
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode) or
+            getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)):
+        raise ValueError('Antigravity 恢复只能使用原专用目录中的普通文件')
+    return path
+
+
+def _finalize_job(run, state, recovery_dir):
+    """Bind the original, isolated job, ACP store and recorded native process."""
+    import psutil
+
+    temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    profile_root = Path(recovery_dir)
+    if profile_root.parent != temp_root or not profile_root.name.startswith('modeldesk-agy-task-'):
+        raise ValueError('Antigravity 恢复目录必须是本机临时目录中的原任务专用目录')
+    _recovery_path(profile_root, directory=True)
+    saved = registry.read_json(_recovery_path(profile_root / 'antigravity-job.json'))
+    key = 'modeldesk-agy-' + state['id']
+    profile = _recovery_path(profile_root / 'gemini', directory=True)
+    store = _recovery_path(profile_root / 'sessions', directory=True)
+    sessions = _recovery_path(store / 'sessions', directory=True)
+    record = registry.read_json(_recovery_path(sessions / (key + '.json')))
+    kind = state['kind']
+    work = (task_workspace.native_roots(run, state)[1] if kind == 'edit'
+            else _recovery_path(profile_root / 'work', directory=True))
+    install = installation()
+    log = _recovery_path(profile_root / 'native.log')
+    session_id = state['antigravity'].get('session_id')
+    argv = [install['executable'], 'acp', '--disable-telemetry', '--sandbox', '--log-file', str(log),
+            '--gemini-dir', str(profile), '--app-data-dir', 'antigravity-cli']
+    if (saved.get('action') != 'task' or saved.get('kind') != kind or saved.get('session_key') != key
+            or saved.get('cwd') != str(work) or saved.get('profile') != str(profile)
+            or saved.get('state_dir') != str(store) or saved.get('attempt_file') != str(run / ATTEMPT)
+            or saved.get('executable') != install['executable'] or record.get('acpx_record_id') != key
+            or record.get('cwd') != str(work) or record.get('agent_argv') != argv
+            or not isinstance(session_id, str) or not session_id
+            or (record.get('agent_session_id') or record.get('acp_session_id')) != session_id):
+        raise ValueError('Antigravity 原任务、专用目录与 ACP 会话身份不一致')
+    _recovery_path(run / ATTEMPT)
+    with _recovery_path(run / EVENTS).open(encoding='utf-8') as stream:
+        events = [json.loads(line) for line in stream if line.strip()]
+    event_sessions = {event.get('session_id') for event in events if event.get('type') == 'session'}
+    native_pids = {event.get('pid') for event in events if event.get('type') == 'process'}
+    launcher = state.get('launcher_pid')
+    if (event_sessions != {session_id} or not native_pids or type(launcher) is not int or launcher <= 0
+            or any(type(pid) is not int or pid <= 0 for pid in native_pids)
+            or (not record.get('closed') and record.get('pid') not in native_pids)):
+        raise ValueError('Antigravity 原会话的进程证据不完整')
+    for pid in native_pids | {launcher}:
+        try:
+            psutil.Process(pid)
+        except psutil.NoSuchProcess:
+            continue
+        raise ValueError('Antigravity 原会话仍可能存活；等待原进程完成收尾')
+    return {**install, 'action': 'finalize', 'kind': kind, 'cwd': str(work), 'timeout': 30,
+            'session_key': key, 'expected_session_id': session_id, 'state_dir': str(store),
+            'native_log': str(log), 'profile': str(profile)}
+
+
+def finalize_session(task_id, project, recovery_dir):
+    """Prove closure of one failed session without sending any new prompt."""
+    project = project_scope.normalize_project(project)
+    run = registry.task_dir(task_id, project)
+    if run.resolve() != Path(project) / '.model-desk/runs' / task_id:
+        raise ValueError('Antigravity 任务记录不属于声明的项目')
+    with registry.file_lock(run / 'finalize.lock'):
+        state = registry.read_task(run)
+        native = state.get('antigravity') or {}
+        if (state.get('id') != task_id or state.get('project') != project or state.get('kind') not in ('chat', 'edit')
+                or state.get('engine') != 'antigravity' or state.get('status') not in ('failed', 'cancelled')
+                or native.get('prompt_attempted') is not True or native.get('cleanup') != 'unknown'):
+            raise ValueError('只核对项目内已结束且原生会话关闭未知的 Antigravity 任务')
+        job = _finalize_job(run, state, recovery_dir)
+        events = []
+        with _temporary_profile('modeldesk-agy-finalize-') as temp:
+            code = _drive(job, temp, events.append)
+        receipt = {'type': 'finalize', 'session_key': job['session_key'],
+                   'session_id': job['expected_session_id'], 'state': 'closed'}
+        if (code != 0 or events.count(receipt) != 1
+                or any(event.get('type') in ('prompt_attempted', 'error') for event in events)):
+            raise ValueError('Antigravity 没有返回原会话的有效关闭回执；继续保留资源')
+        evidence = {'source': 'acpx_backend_session_close', 'at': registry.now()}
+        registry.patch_task(run, antigravity={**native, 'cleanup': 'closed', 'cleanup_recovery': evidence})
+    return {'task_id': task_id, 'cleanup': 'closed', 'model_called': False}
+
+
 def run_task(run, state, model):
     return _run_task(Path(run), state, model)
 
@@ -662,7 +751,17 @@ def _run_task(run, state, model):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--run-id', required=True)
+    parser.add_argument('--finalize-session', action='store_true')
+    parser.add_argument('--project')
+    parser.add_argument('--recovery-dir')
     args = parser.parse_args()
+    if args.finalize_session:
+        if not args.project or not args.recovery_dir or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', args.run_id):
+            parser.error('核对原会话需要有效的任务 ID、项目绝对目录和原任务专用临时目录')
+        print(json.dumps(finalize_session(args.run_id, args.project, args.recovery_dir), ensure_ascii=True))
+        return 0
+    if args.project or args.recovery_dir:
+        parser.error('--project 和 --recovery-dir 只用于 --finalize-session')
     run = registry.task_dir(args.run_id)
     state = registry.read_task(run)
     return run_task(run, state, registry.get_model(state['model_id']))

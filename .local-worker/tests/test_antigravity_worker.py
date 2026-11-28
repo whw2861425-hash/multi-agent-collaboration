@@ -22,6 +22,60 @@ import runtime_paths
 
 
 class AntigravityWorkerTests(unittest.TestCase):
+    def test_recovery_requires_original_job_and_preserves_unknown_outcome(self):
+        import psutil
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'project'
+            run = project / '.model-desk/runs/fixture'
+            run.mkdir(parents=True)
+            recovery = root / 'modeldesk-agy-task-fixture'
+            recovery.mkdir()
+            install = {'node': 'node.exe', 'acpx': 'fixture.mjs', 'executable': 'agy.exe'}
+            job = agy._job(recovery, install, 'task', 'fixture', 0)
+            job['attempt_file'] = str(run / agy.ATTEMPT)
+            (run / agy.ATTEMPT).touch()
+            Path(job['native_log']).touch()
+            state_file = Path(job['state_dir']) / 'sessions' / (job['session_key'] + '.json')
+            state_file.parent.mkdir(parents=True)
+            original = {'acpx_record_id': job['session_key'], 'acp_session_id': 'fixture-session',
+                        'cwd': job['cwd'], 'pid': 17, 'closed': False,
+                        'agent_argv': ['agy.exe', 'acp', '--disable-telemetry', '--sandbox',
+                                       '--log-file', job['native_log'], '--gemini-dir', job['profile'],
+                                       '--app-data-dir', 'antigravity-cli']}
+            agy.registry.write_json(recovery / 'antigravity-job.json', job)
+            agy.registry.write_json(run / 'task.json', {
+                'id': 'fixture', 'project': str(project), 'engine': 'antigravity', 'kind': 'chat',
+                'status': 'failed', 'launcher_pid': 16, 'antigravity': {
+                    'cleanup': 'unknown', 'prompt_attempted': True, 'outcome_unknown': True,
+                    'session_id': 'fixture-session'}})
+            (run / agy.EVENTS).write_text(
+                '{"type":"process","pid":17}\n{"type":"session","session_id":"fixture-session"}\n',
+                encoding='utf-8')
+
+            def close(job, _temp, emit):
+                self.assertEqual(job['action'], 'finalize')
+                self.assertNotIn('prompt_file', job)
+                emit({'type': 'finalize', 'session_key': job['session_key'],
+                      'session_id': job['expected_session_id'], 'state': 'closed'})
+                return 0
+
+            with patch.object(agy.tempfile, 'gettempdir', return_value=str(root)), \
+                 patch.object(agy, 'installation', return_value=install), \
+                 patch.object(psutil, 'Process', side_effect=psutil.NoSuchProcess(17)), \
+                 patch.object(agy, '_drive', side_effect=close) as drive:
+                agy.registry.write_json(state_file, {**original, 'acp_session_id': 'foreign-session'})
+                with self.assertRaisesRegex(ValueError, '身份不一致'):
+                    agy.finalize_session('fixture', str(project), recovery)
+                drive.assert_not_called()
+                agy.registry.write_json(state_file, original)
+                agy.finalize_session('fixture', str(project), recovery)
+            result = agy.registry.read_task(run)
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['antigravity']['cleanup'], 'closed')
+            self.assertTrue(result['antigravity']['outcome_unknown'])
+
     def test_catalog_readiness_keeps_the_explicit_endpoint_enable_gate(self):
         spec = executor_contract.describe('antigravity')
         self.assertEqual(spec['worker'], 'antigravity_worker.run_task')
@@ -223,6 +277,21 @@ class AntigravityBridgeTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(attempted)
         self.assertEqual([event['type'] for event in events], ['catalog', 'cleanup'])
+
+    def test_recovery_only_closes_matching_session_without_a_prompt(self):
+        code, events, attempted = self._run('close_ok', action='finalize',
+                                            extra_job={'expected_session_id': 'fixture-session'})
+        self.assertEqual(code, 0)
+        self.assertFalse(attempted)
+        self.assertEqual(events[0], {'type': 'finalize', 'session_key': 'modeldesk-agy-test',
+                                     'session_id': 'fixture-session', 'state': 'closed'})
+        for scenario, session in [('close_failed', 'fixture-session'), ('wrong_id', 'other-session')]:
+            with self.subTest(scenario=scenario):
+                code, events, attempted = self._run(scenario, action='finalize',
+                                                    extra_job={'expected_session_id': session})
+                self.assertNotEqual(code, 0)
+                self.assertFalse(attempted)
+                self.assertNotIn('finalize', [event['type'] for event in events])
 
     def test_permission_requires_exact_native_guard_evidence(self):
         code, events, attempted = self._run('guarded')

@@ -218,7 +218,17 @@ function parseModelValue(configOptions) {
 }
 
 try {
-  if (!cancelled()) {
+  if (job.action === 'finalize') {
+    const original = await runtime.findSession({ sessionKey: job.session_key, agent: 'antigravity', cwd: job.cwd });
+    const sessionId = original?.agentSessionId ?? original?.backendSessionId;
+    if (!original || original.acpxRecordId !== job.session_key ||
+        typeof sessionId !== 'string' || sessionId !== job.expected_session_id ||
+        original.cwd !== job.cwd) throw new Error('recovery_identity_mismatch');
+    // A detached runtime has no retained owner. Require a backend close,
+    // since the default local release would only update the file store.
+    await runtime.close({ handle: original, reason: '工作台关闭中断任务的原会话', discardPersistentState: true });
+    emit({ type: 'finalize', session_key: job.session_key, session_id: sessionId, state: 'closed' });
+  } else if (!cancelled()) {
     handle = await runtime.ensureSession({ sessionKey: job.session_key, agent: 'antigravity', mode: 'persistent', cwd: job.cwd });
     const status = await runtime.getStatus({ handle });
     nativeSession = handle.agentSessionId ?? handle.backendSessionId;
@@ -449,7 +459,9 @@ try {
       }
     }
   }
-  if (!attempted && cancelled()) emit({ type: 'result', status: 'cancelled', outcome_unknown: false });
+  if (job.action !== 'finalize' && !attempted && cancelled()) {
+    emit({ type: 'result', status: 'cancelled', outcome_unknown: false });
+  }
 } catch (error) {
   const authorizationNeeded = error?.code === -32000 && /authenticat/i.test(String(error?.message));
   const reason = KNOWN_REASONS.has(error?.message) ? error.message : null;
