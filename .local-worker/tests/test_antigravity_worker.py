@@ -1,4 +1,5 @@
 """Isolated source checks for the Antigravity ACP executor."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,59 +23,175 @@ import runtime_paths
 
 
 class AntigravityWorkerTests(unittest.TestCase):
+    def _recovery_fixture(self, root, **task_overrides):
+        project = root / 'project'
+        run = project / '.model-desk/runs/fixture'
+        run.mkdir(parents=True, exist_ok=True)
+        recovery = root / 'modeldesk-agy-task-fixture'
+        recovery.mkdir(exist_ok=True)
+        install = {'node': 'node.exe', 'acpx': 'fixture.mjs', 'executable': 'agy.exe'}
+        job = agy._job(recovery, install, 'task', 'fixture', 0)
+        job['attempt_file'] = str(run / agy.ATTEMPT)
+        (run / agy.ATTEMPT).touch()
+        Path(job['native_log']).touch()
+        state_file = Path(job['state_dir']) / 'sessions' / (job['session_key'] + '.json')
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            'acpx_record_id': job['session_key'],
+            'acp_session_id': 'fixture-session',
+            'cwd': job['cwd'],
+            'pid': 17,
+            'closed': False,
+            'agent_argv': [
+                'agy.exe', 'acp', '--disable-telemetry', '--sandbox',
+                '--log-file', job['native_log'], '--gemini-dir', job['profile'],
+                '--app-data-dir', 'antigravity-cli',
+            ],
+        }
+        agy.registry.write_json(recovery / 'antigravity-job.json', job)
+        agy.registry.write_json(state_file, record)
+        task = {
+            'id': 'fixture',
+            'project': str(project),
+            'engine': 'antigravity',
+            'kind': 'chat',
+            'status': 'failed',
+            'launcher_pid': 16,
+            'created_at': '2026-11-28T07:55:00+00:00',
+            'ended_at': '2026-11-28T08:00:00+00:00',
+            'antigravity': {
+                'cleanup': 'unknown',
+                'prompt_attempted': True,
+                'outcome_unknown': True,
+                'session_id': 'fixture-session',
+            },
+        }
+        task.update(task_overrides)
+        agy.registry.write_json(run / 'task.json', task)
+        (run / agy.EVENTS).write_text(
+            '{"type":"process","pid":17}\n{"type":"session","id":"fixture-session"}\n',
+            encoding='utf-8',
+        )
+        return project, run, recovery, install, state_file
+
+    def _close_recovery_session(self, job, _temp, emit):
+        self.assertEqual(job['action'], 'finalize')
+        self.assertNotIn('prompt_file', job)
+        emit({'type': 'finalize', 'session_key': job['session_key'],
+              'session_id': job['expected_session_id'], 'state': 'closed'})
+        return 0
+
     def test_recovery_requires_original_job_and_preserves_unknown_outcome(self):
         import psutil
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            project = root / 'project'
-            run = project / '.model-desk/runs/fixture'
-            run.mkdir(parents=True)
-            recovery = root / 'modeldesk-agy-task-fixture'
-            recovery.mkdir()
-            install = {'node': 'node.exe', 'acpx': 'fixture.mjs', 'executable': 'agy.exe'}
-            job = agy._job(recovery, install, 'task', 'fixture', 0)
-            job['attempt_file'] = str(run / agy.ATTEMPT)
-            (run / agy.ATTEMPT).touch()
-            Path(job['native_log']).touch()
-            state_file = Path(job['state_dir']) / 'sessions' / (job['session_key'] + '.json')
-            state_file.parent.mkdir(parents=True)
-            original = {'acpx_record_id': job['session_key'], 'acp_session_id': 'fixture-session',
-                        'cwd': job['cwd'], 'pid': 17, 'closed': False,
-                        'agent_argv': ['agy.exe', 'acp', '--disable-telemetry', '--sandbox',
-                                       '--log-file', job['native_log'], '--gemini-dir', job['profile'],
-                                       '--app-data-dir', 'antigravity-cli']}
-            agy.registry.write_json(recovery / 'antigravity-job.json', job)
-            agy.registry.write_json(run / 'task.json', {
-                'id': 'fixture', 'project': str(project), 'engine': 'antigravity', 'kind': 'chat',
-                'status': 'failed', 'launcher_pid': 16, 'antigravity': {
-                    'cleanup': 'unknown', 'prompt_attempted': True, 'outcome_unknown': True,
-                    'session_id': 'fixture-session'}})
-            (run / agy.EVENTS).write_text(
-                '{"type":"process","pid":17}\n{"type":"session","id":"fixture-session"}\n',
-                encoding='utf-8')
-
-            def close(job, _temp, emit):
-                self.assertEqual(job['action'], 'finalize')
-                self.assertNotIn('prompt_file', job)
-                emit({'type': 'finalize', 'session_key': job['session_key'],
-                      'session_id': job['expected_session_id'], 'state': 'closed'})
-                return 0
-
+            project, run, recovery, install, state_file = self._recovery_fixture(root, ended_at=None)
+            original = agy.registry.read_json(state_file)
             with patch.object(agy.tempfile, 'gettempdir', return_value=str(root)), \
                  patch.object(agy, 'installation', return_value=install), \
                  patch.object(psutil, 'Process', side_effect=psutil.NoSuchProcess(17)), \
-                 patch.object(agy, '_drive', side_effect=close) as drive:
+                 patch.object(agy, '_drive', return_value=0) as drive:
                 agy.registry.write_json(state_file, {**original, 'acp_session_id': 'foreign-session'})
                 with self.assertRaisesRegex(ValueError, '身份不一致'):
                     agy.finalize_session('fixture', str(project), recovery)
                 drive.assert_not_called()
+
                 agy.registry.write_json(state_file, original)
+                with self.assertRaisesRegex(ValueError, '有效关闭回执'):
+                    agy.finalize_session('fixture', str(project), recovery)
+                self.assertEqual(agy.registry.read_task(run)['antigravity']['cleanup'], 'unknown')
+
+                drive.side_effect = self._close_recovery_session
                 agy.finalize_session('fixture', str(project), recovery)
             result = agy.registry.read_task(run)
             self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['antigravity']['cleanup'], 'closed')
             self.assertTrue(result['antigravity']['outcome_unknown'])
+
+    def test_recovery_allows_post_end_pid_reuse_without_stopping_processes(self):
+        import psutil
+
+        ended = datetime(2026, 11, 28, 8, 0, tzinfo=timezone.utc)
+        recycled = ended.timestamp() + agy.PID_REUSE_CLOCK_TOLERANCE_SECONDS + 1
+        cases = (
+            ('timezone offset and both PIDs reused', ended.astimezone(timezone(timedelta(hours=8))), recycled),
+            ('process exits during lookup', ended, psutil.NoSuchProcess(17)),
+        )
+        for label, ended_at, native_creation in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                project, run, recovery, install, _ = self._recovery_fixture(root, ended_at=ended_at.isoformat())
+                launcher = Mock(spec=psutil.Process)
+                launcher.create_time.return_value = recycled
+                native = Mock(spec=psutil.Process)
+                if isinstance(native_creation, psutil.NoSuchProcess):
+                    native.create_time.side_effect = native_creation
+                else:
+                    native.create_time.return_value = native_creation
+                processes = {16: launcher, 17: native}
+
+                with patch.object(agy.tempfile, 'gettempdir', return_value=str(root)), \
+                     patch.object(agy, 'installation', return_value=install), \
+                     patch.object(psutil, 'Process', side_effect=processes.__getitem__), \
+                     patch.object(agy, '_drive', side_effect=self._close_recovery_session) as drive:
+                    result = agy.finalize_session('fixture', str(project), recovery)
+                drive.assert_called_once()
+                self.assertEqual(result, {'task_id': 'fixture', 'cleanup': 'closed', 'model_called': False})
+                for process in processes.values():
+                    process.kill.assert_not_called()
+                    process.terminate.assert_not_called()
+                state = agy.registry.read_task(run)
+                self.assertEqual(state['status'], 'failed')
+                self.assertEqual(state['antigravity']['cleanup'], 'closed')
+                self.assertTrue(state['antigravity']['outcome_unknown'])
+                with self.assertRaisesRegex(ValueError, '禁止重发'):
+                    agy.recovery_guard(state)
+
+    def test_recovery_refuses_pids_without_evidence_of_reuse(self):
+        import psutil
+
+        ended = datetime(2026, 11, 28, 8, 0, tzinfo=timezone.utc).timestamp()
+        boundary = ended + agy.PID_REUSE_CLOCK_TOLERANCE_SECONDS
+        reused = ended + 900
+        cases = (
+            ('launcher still alive', {}, ended - 1, reused),
+            ('native still alive', {}, reused, ended - 1),
+            ('within clock tolerance', {}, reused, ended + 5),
+            ('at clock tolerance boundary', {}, reused, boundary),
+            ('missing end time', {'ended_at': None}, reused, reused),
+            ('naive end time', {'ended_at': '2026-11-28T08:00:00'}, reused, reused),
+            ('invalid end time', {'ended_at': 'invalid'}, reused, reused),
+            ('end precedes start', {'started_at': '2026-11-28T08:01:00+00:00'}, reused, reused),
+            ('process lookup denied', {}, reused, psutil.AccessDenied(17)),
+            ('zombie process', {}, reused, psutil.ZombieProcess(17)),
+            ('creation time unavailable', {}, reused, None),
+            ('non-finite creation time', {}, reused, float('inf')),
+        )
+        for label, overrides, launcher_time, native_time in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                project, run, recovery, install, _ = self._recovery_fixture(root, **overrides)
+                launcher = Mock(spec=psutil.Process)
+                launcher.create_time.return_value = launcher_time
+                native = Mock(spec=psutil.Process)
+                native.create_time.return_value = native_time
+
+                def lookup(pid):
+                    if pid == 16:
+                        return launcher
+                    if isinstance(native_time, psutil.Error):
+                        raise native_time
+                    return native
+
+                with patch.object(agy.tempfile, 'gettempdir', return_value=str(root)), \
+                     patch.object(agy, 'installation', return_value=install), \
+                     patch.object(psutil, 'Process', side_effect=lookup), \
+                     patch.object(agy, '_drive') as drive:
+                    with self.assertRaisesRegex(ValueError, '原会话仍可能存活'):
+                        agy.finalize_session('fixture', str(project), recovery)
+                drive.assert_not_called()
+                self.assertEqual(agy.registry.read_task(run)['antigravity']['cleanup'], 'unknown')
 
     def test_catalog_readiness_keeps_the_explicit_endpoint_enable_gate(self):
         spec = executor_contract.describe('antigravity')

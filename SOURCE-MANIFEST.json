@@ -141,8 +141,8 @@
     },
     {
       "path": ".local-worker/antigravity_worker.py",
-      "sha256": "12dedf21d9951bfe42c8b3f38f5d031df7076c28c995b6831b8b0a9329452450",
-      "bytes": 38221
+      "sha256": "06edd8c5d9269daf79aedb4952c975c399266a98df6414b84d057c874d43b0fe",
+      "bytes": 40054
     },
     {
       "path": ".local-worker/approved_plan.py",
@@ -726,8 +726,8 @@
     },
     {
       "path": ".local-worker/tests/test_antigravity_worker.py",
-      "sha256": "2b90478aa34c703f4f379498fde53121ec101539a7ac5107c40fcb320c080d5b",
-      "bytes": 34213
+      "sha256": "e0d2a79f9e42216f15268fcab0bc90f20dabede4049fc86091b8abb9d5e7e282",
+      "bytes": 40057
     },
     {
       "path": ".local-worker/tests/test_approved_plan.py",

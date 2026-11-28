@@ -2,9 +2,11 @@
 import argparse
 from base64 import b64encode
 from contextlib import contextmanager
+from datetime import datetime
 from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -35,6 +37,8 @@ CATALOG = 'antigravity-catalog.json'
 ATTEMPT = 'antigravity-prompt-attempted.flag'
 EVENTS = 'antigravity-native-events.jsonl'
 GUARD = 'antigravity-native-guard.cjs'
+# Allow for uncertainty when comparing the OS process time with the recorded end time.
+PID_REUSE_CLOCK_TOLERANCE_SECONDS = 60.0
 THOUGHT_DEFAULT = 'default'
 THOUGHT_PATTERN = re.compile(r'[a-zA-Z0-9._-]{1,64}')
 THOUGHT_LABELS = {
@@ -485,6 +489,57 @@ def _recovery_path(path, directory=False):
     return path
 
 
+def _parse_aware_timestamp(value):
+    if not isinstance(value, str) or not value or value != value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        stamp = parsed.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return stamp if math.isfinite(stamp) and stamp > 0 else None
+
+
+def _trusted_end_timestamp(state):
+    ended = _parse_aware_timestamp(state.get('ended_at'))
+    if ended is None:
+        return None
+    for field in ('created_at', 'started_at'):
+        raw = state.get(field)
+        if raw is not None:
+            earlier = _parse_aware_timestamp(raw)
+            if earlier is None or ended < earlier:
+                return None
+    return ended
+
+
+def _pid_absent_or_reused(psutil, pid, ended_ts):
+    """Prove a recorded PID either exited or was reassigned after task end."""
+    try:
+        process = psutil.Process(pid)
+    except psutil.ZombieProcess:
+        return False
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+    if ended_ts is None:
+        return False
+    try:
+        created = process.create_time()
+    except psutil.ZombieProcess:
+        return False
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+        return False
+    if type(created) not in (int, float) or not math.isfinite(created) or created <= 0:
+        return False
+    return created > ended_ts + PID_REUSE_CLOCK_TOLERANCE_SECONDS
+
+
 def _finalize_job(run, state, recovery_dir):
     """Bind the original, isolated job, ACP store and recorded native process."""
     import psutil
@@ -526,12 +581,10 @@ def _finalize_job(run, state, recovery_dir):
             or any(type(pid) is not int or pid <= 0 for pid in native_pids)
             or (not record.get('closed') and record.get('pid') not in native_pids)):
         raise ValueError('Antigravity 原会话的进程证据不完整')
-    for pid in native_pids | {launcher}:
-        try:
-            psutil.Process(pid)
-        except psutil.NoSuchProcess:
-            continue
-        raise ValueError('Antigravity 原会话仍可能存活；等待原进程完成收尾')
+    ended_ts = _trusted_end_timestamp(state)
+    for pid in sorted(native_pids | {launcher}):
+        if not _pid_absent_or_reused(psutil, pid, ended_ts):
+            raise ValueError('Antigravity 原会话仍可能存活；等待原进程完成收尾')
     return {**install, 'action': 'finalize', 'kind': kind, 'cwd': str(work), 'timeout': 30,
             'session_key': key, 'expected_session_id': session_id, 'state_dir': str(store),
             'native_log': str(log), 'profile': str(profile)}
