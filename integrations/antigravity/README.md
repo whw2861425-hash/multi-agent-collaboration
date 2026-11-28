@@ -81,8 +81,8 @@ New-Item -ItemType Directory -Path $plugins -Force | Out-Null
 
 生成器会创建 `plugin.json` 和 `mcp_config.json`。插件仅注册到配置指定的项目。生成器拒绝覆盖已有目录，`--plugin-output` 不可与 `--output` 同时使用。本机生成的目录可加入 `.git/info/exclude`。
 
-1. 在 Antigravity App 中选中目标项目。插件新增或更新后，重新加载工作区，或在插件详情的 MCP 页面重启连接。
-2. 在对话的 **⋯ → 插件 → 模型工作台** 打开侧栏。概览中的插件菜单和侧栏的 **+** 菜单也可以打开。模型可调用 `open_model_desk` 打开同一界面。
+1. 在 Antigravity App 中打开目标项目的一条会话。若是刚加入的工作区插件，重开应用后进入该项目会话。
+2. 在对话的 **⋯ → 插件 → 模型工作台** 打开侧栏。概览中的插件菜单和侧栏的 **+** 菜单也可以打开。也可让模型调用 `open_model_desk`。Antigravity 会按需读取工具定义，并可能在首次调用时弹出工具使用确认。
 3. 在侧栏查看固定项目的任务和模型状态、预览路由。需要 Antigravity 主脑派发或验收时，可在插件生成参数中显式指定 `--session-binding user_bound --session-id <id>`，随后使用主脑 MCP 工具。
 
 [Antigravity MCP Apps](https://antigravity.google/docs/mcp-apps) · [工作区插件安装](https://antigravity.google/docs/plugins?app=antigravity)
