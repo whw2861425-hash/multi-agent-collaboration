@@ -64,27 +64,35 @@ def panel_candidates():
         raise ValueError('invalid panel runtime host')
     opener = build_opener(ProxyHandler({}), panel_startup.NoRedirect())
     deadline = time.monotonic() + panel_startup.PROBE_BUDGET
-    try:
-        with opener.open(url + PANEL_STATUS_PATH, timeout=panel_startup.PROBE_BUDGET) as response:
-            data = json.loads(panel_startup._read_response(response, 256 * 1024, deadline))
-    except HTTPError as error:
-        error.close()
-        if error.code == 404:  # Older panel: use the existing local preflight.
+    for path in (PANEL_STATUS_PATH, '/api/ready'):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('panel preflight deadline')
+        try:
+            with opener.open(url + path, timeout=remaining) as response:
+                data = json.loads(panel_startup._read_response(response, 256 * 1024, deadline))
+        except HTTPError as error:
+            error.close()
+            if path == PANEL_STATUS_PATH and error.code == 404:
+                continue  # Verify the installation before falling back for an older panel.
+            raise
+        except URLError as error:
+            if isinstance(error.reason, ConnectionRefusedError):
+                return None
+            raise
+        if (data.get('service') != 'model-desk'
+                or not panel_startup.same_workspace(data.get('workspace'), RUNTIME_FILE.parent.parent)):
+            raise ValueError('unverified panel installation')
+        if path == '/api/ready':
+            if data.get('ready') is not True:
+                raise ValueError('unverified panel readiness')
             return None
-        raise
-    except URLError as error:
-        if isinstance(error.reason, ConnectionRefusedError):
-            return None
-        raise
-    if (data.get('service') != 'model-desk'
-            or not panel_startup.same_workspace(data.get('workspace'), RUNTIME_FILE.parent.parent)):
-        raise ValueError('unverified panel installation')
-    candidates = data['candidates']
-    if (not isinstance(candidates.get('workflow'), dict)
-            or not isinstance(candidates.get('models'), list)
-            or not isinstance(candidates.get('dispatch_ready_model_ids'), list)):
-        raise ValueError('invalid panel candidate snapshot')
-    return candidates
+        candidates = data['candidates']
+        if (not isinstance(candidates.get('workflow'), dict)
+                or not isinstance(candidates.get('models'), list)
+                or not isinstance(candidates.get('dispatch_ready_model_ids'), list)):
+            raise ValueError('invalid panel candidate snapshot')
+        return candidates
 
 
 def snapshot(project):

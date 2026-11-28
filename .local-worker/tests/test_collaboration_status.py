@@ -109,6 +109,20 @@ class StartupStatusTests(unittest.TestCase):
                     self.assertIsNone(data['candidate_source'])
                     self.assertEqual(data['models'], [])
                     read.assert_called_once_with(None, {})
+                    read.reset_mock()
+                    # An older panel replies 404 to the candidate route.
+                    with mock.patch.object(status, 'PANEL_STATUS_PATH', '/api/unknown-candidate-route'):
+                        with mock.patch.object(panel, 'HERE', Path(self.project) / '.local-worker'):
+                            data = status.snapshot(self.project)
+                        self.assertEqual(data['user_signal']['state'], 'unavailable')
+                        self.assertEqual(data['models'], [])
+                        read.assert_not_called()
+
+                        with mock.patch.object(panel, 'HERE', self.runtime_file.parent):
+                            data = status.snapshot(self.project)
+                        self.assertEqual(data['candidate_source'], 'local')
+                        self.assertEqual(data['user_signal']['state'], 'ready')
+                        read.assert_called_once_with(None, {})
             finally:
                 server.shutdown()
         self.assertEqual(list(Path(self.project).iterdir()), [])

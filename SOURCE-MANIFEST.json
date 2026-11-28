@@ -216,8 +216,8 @@
     },
     {
       "path": ".local-worker/collaboration_status.py",
-      "sha256": "131934257864b99227f38f87c54a7371aaa1cc122693c30f84ce07b830b8e9f0",
-      "bytes": 6926
+      "sha256": "850e4780cd4a634e9a8f7f165b096c74789902b5dbc74684612d7d0d5923d21a",
+      "bytes": 7375
     },
     {
       "path": ".local-worker/completion_host.py",
@@ -821,8 +821,8 @@
     },
     {
       "path": ".local-worker/tests/test_collaboration_status.py",
-      "sha256": "85b8106db0440c7380c71aa58aafb35957d4a1c486b90dc1b7ff79063e98e136",
-      "bytes": 6992
+      "sha256": "fa8cb38b4ba198aaf5fc38306c9e9b0b4b723c61272ffc1362282a34346cd476",
+      "bytes": 7944
     },
     {
       "path": ".local-worker/tests/test_completion_host.py",
@@ -1606,8 +1606,8 @@
     },
     {
       "path": "docs/CROSS_HOST_FEATURES.md",
-      "sha256": "4e79fc0d92cd43475afdace273fc35fe84e33ea0a28a51eda2c0c2ea38b1e3bd",
-      "bytes": 38472
+      "sha256": "bc37f072b5fbfc4a7449a329d897d867b860e6ee9ad05a71f7c9089d2854b991",
+      "bytes": 38530
     },
     {
       "path": "docs/DSH_BRAIN_PLUGIN.md",
