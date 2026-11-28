@@ -34,7 +34,7 @@ Codex、DSH、Antigravity 三种主脑各自提供独立插件，目录分别为
 
 - **共用一个宿主中立核心。** 三个插件都复用工作台 `.local-worker/brain_mcp_server.py` 核心，只通过各自适配层接入对应宿主；彼此不依赖对方的全局规则、CLI 配置或模块，可以单独安装、单独启用、单独卸载。
 - **各宿主入口不同。** Codex 用 `prepare_codex_brain.py` 生成独立 MCP 插件目录；DSH 用 `dsh-brain` 包内 `tools/cli.cjs` 或 `.local-worker/dsh_brain_desktop.py` 走 prepare / check / install；Antigravity 用 `prepare_modeldesk.py` 生成项目 `.agents/mcp_config.json` 或 `.agents/plugins/<name>/` 工作区插件。
-- **共同安全边界。** 不自动启动服务、不修改宿主全局配置、项目范围隔离；默认只读 `unknown`，显式 `user_bound` 绑定后才允许派发/验收/整改；DSH 侧栏只打开工作台，不执行安装。
+- **共同安全边界。** 不自动启动服务、项目范围隔离，不修改其他宿主的全局规则或通用全局配置：Codex 与 Antigravity 只写各自生成的插件目录/项目配置，DSH 安装器只按收据写自己的 desktop profile 与一条 User 环境值。Codex / Antigravity 生成配置默认只读 `unknown`，显式 `user_bound` 绑定后才允许派发/验收/整改；DSH 无配置时保持未启用，启用后按当前原生会话绑定，派发仍受工作台协作开关门禁。DSH 侧栏只打开工作台，不执行安装。
 - 结构、命令与验证范围详见 [主脑插件说明](docs/BRAIN_PLUGINS.md) 与三个插件各自的 README。
 
 ## 把安装交给你的 Agent
