@@ -16,6 +16,7 @@ import execution_engines
 import model_registry as registry
 import record_protection
 import project_scope
+import thinking_config
 
 HERE = Path(__file__).resolve().parent
 
@@ -176,6 +177,8 @@ def main():
     parser.add_argument('--reuse-session', action='store_true', help='例外：整改或续接时显式复用原 Agent 会话（默认不继承）')
     parser.add_argument('--stage', help='派发一个持久化阶段；项目/文件范围/候选模型来自阶段记录')
     parser.add_argument('--request-output-tokens', type=int, help='可选的任务级单请求输出额度，不修改模型 max_output 预设')
+    parser.add_argument('--thinking-level', choices=thinking_config.TASK_LEVELS,
+                        help='仅为 DSH 的 DeepSeek 官方只读任务选择关闭或低档思考')
     parser.add_argument('--wait', action='store_true')
     parser.add_argument('--notify-on-completion', action='store_true',
                         help='隐藏后台监听终态并在原聊天通知一次；与 --wait 互斥，不设置任务总时限')
@@ -192,7 +195,7 @@ def main():
         if any((args.model_id, args.route, args.routing_file, args.preview, args.project, args.files,
                 args.write_scope is not None, args.readonly_files,
                 args.title, args.test_cmd, args.timeout, args.continue_task, args.rework_of,
-                args.reuse_session, args.stage, args.request_output_tokens,
+                args.reuse_session, args.stage, args.request_output_tokens, args.thinking_level,
                 args.engine is not None, args.kind != 'edit')):
             parser.error('--wait-task 不能与新分派、路由、续接或整改参数混用')
         print(json.dumps({'task_id': args.wait_task, 'attached': True}, ensure_ascii=False), flush=True)
@@ -243,6 +246,8 @@ def main():
             'continue_task': args.continue_task or None, 'rework_of': args.rework_of or None,
             'reuse_session': bool(args.reuse_session), 'stage_id': args.stage or None,
             'request_output_tokens': args.request_output_tokens}
+    if args.thinking_level is not None:
+        body['thinking_level'] = args.thinking_level
     if args.write_scope is not None:body['write_scope']=args.write_scope
     if args.readonly_files is not None:body['readonly_files']=args.readonly_files
     if args.engine is None:

@@ -32,7 +32,8 @@ LIMITS = ('enforce_paid_budget', 'enforce_model_call_limit')
 
 
 def model_row_id(slug):
-    if not isinstance(slug, str) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,69}', slug) or slug == 'auto':
+    if (not isinstance(slug, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,69}', slug)
+            or '..' in slug or slug.casefold() == 'auto'):
         raise ValueError('请输入 Codex 账户中可用的明确模型 ID')
     return 'codex-' + slug
 
@@ -448,6 +449,13 @@ def run_task(run, state, model):
             tracker.fail('artifacts', 'ARTIFACT_SCAN_FAILED', 'Codex 交付文件状态待核对')
         if cancel():
             status = 'cancelled'
+        if status == 'completed':
+            try:
+                registry.record_codex_verification(
+                    model.get('id'), model.get('model'),
+                    task_id=state.get('id'), executor_version=info.get('version', ''))
+            except (OSError, ValueError):
+                pass
         tracker.mark('record', 'completed')
         phase = {'completed': '执行结束，待独立验收', 'cancelled': '已停止执行', 'failed': 'Codex 执行失败'}[status]
         registry.patch_task(run, status=status, phase=phase, ended_at=registry.now(), error=error,

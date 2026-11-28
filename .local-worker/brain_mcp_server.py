@@ -2,7 +2,8 @@
 
 This is *not* the Codex panel MCP: it exposes a small fixed set of collaboration
 operations to a main-brain host, never a generic HTTP proxy, command runner, file
-reader, configuration writer or token getter.  The project, host, role, owner,
+reader, configuration writer or token getter. A negotiated Antigravity App may
+open the project-bound workbench through a separate App-only handler. The project, host, role, owner,
 session binding and broker URL come from explicit trusted launcher flags; a tool
 call can never override them.
 
@@ -28,6 +29,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 import brain_context
+import brain_host_adapters
 import brain_transport
 
 TOOL_CONNECT = 'brain_connect'
@@ -63,18 +65,15 @@ _ACTIVE_WAIT = None
 
 
 def probe_available():
-    if _CONTEXT is None or _CONTEXT.host!='dsh' or _CONTEXT.role!='brain':return False
-    try:
-        import dsh_notify
-        config=dsh_notify.config()
-        return config['SESSION']==_CONTEXT.native_session.value and config['OWNER']==_CONTEXT.owner
-    except ValueError:return False
+    if _CONTEXT is None:
+        return False
+    return brain_host_adapters.get_adapter(_CONTEXT.host).probe_available(_CONTEXT)
 
 
 def available_tools():
     return (*TOOLS,TOOL_WAKE_PROBE,TOOL_WAIT) if probe_available() else TOOLS
 
-_CONNECT_HINT = ('模型工作台未连接。请先运行本机启动脚本（打开模型工作台）或 Codex 的 open_model_desk，'
+_CONNECT_HINT = ('模型工作台未连接。请先运行本机启动脚本（打开模型工作台），'
                  '然后显式调用 brain_connect；本接口不会自动启动服务。')
 
 _EVIDENCE_SOURCES = ['reviewer_file', 'reviewer_test', 'reviewer_inspection',
@@ -159,6 +158,8 @@ def tool_definitions():
                 'files': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
                 'acceptance': {'type': 'array', 'minItems': 1, 'maxItems': 20,
                                'items': {'type': 'string', 'maxLength': 500}},
+                'thinking_level': {'type': 'string', 'enum': ['off', 'low'],
+                                   'description': 'DSH 的 DeepSeek 官方只读任务可关闭或降低本次思考'},
             }, required=('model_id',)),
             annotations=types.ToolAnnotations(title='按模型预览路由', destructiveHint=False,
                                               idempotentHint=True, openWorldHint=False),
@@ -181,6 +182,8 @@ def tool_definitions():
                 'write_scope': {'type': 'string', 'enum': ['workspace','declared_files'],
                                 'description': 'edit 默认省略或用 workspace，执行端可创建必要源码、测试及说明；files 只是预期交付。只有用户明确要求只能改指定文件时才用 declared_files，主脑不要自行加白名单'},
                 'readonly_files': {'type': 'array', 'maxItems': 30, 'items': {'type':'string'}},
+                'thinking_level': {'type': 'string', 'enum': ['off', 'low'],
+                                   'description': 'DSH 的 DeepSeek 官方只读任务可关闭或降低本次思考'},
             }, required=('request_id', 'prompt', 'acceptance')),
             annotations=types.ToolAnnotations(title='快速派发执行任务', destructiveHint=False,
                                               idempotentHint=True, openWorldHint=False),
@@ -576,8 +579,8 @@ def _run(name, arguments):
         if action!='start' and (not isinstance(probe_id,str) or not re.fullmatch(r'probe-[0-9a-f]{32}',probe_id)):
             raise ValueError('需要明确的原探针编号')
         _call('describe',{})  # stale broker capability must be reconnected explicitly
-        import dsh_notify
-        return _ok(dsh_notify.probe(action,probe_id),'已返回原聊天唤醒诊断状态；不是任务执行或验收。')
+        adapter = brain_host_adapters.get_adapter(_CONTEXT.host)
+        return _ok(adapter.wakeup_probe(action,probe_id),'已返回原聊天唤醒诊断状态；不是任务执行或验收。')
     if name == TOOL_CONNECT:
         _strict(arguments, (), 'connect')
         return _ok(_connect(), '已显式连接本机主脑控制器；私有连接能力仅保存在本进程内。')
@@ -591,11 +594,11 @@ def _run(name, arguments):
                             'selectable_model_ids 和 default_model_note；默认模型在范围外'
                             '不代表范围内没有候选，历史提示无法复现时保留未知。'))
     if name == TOOL_PREVIEW:
-        _strict(arguments, ('model_id', 'prompt', 'kind', 'files', 'acceptance'), 'route_preview')
+        _strict(arguments, ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'thinking_level'), 'route_preview')
         return _ok(_call('route_preview', arguments), '已返回路由预览；未派发任务，未替换 model_id。')
     if name == TOOL_DISPATCH:
         _strict(arguments, ('request_id', 'prompt', 'model_id', 'kind', 'files', 'readonly_files', 'write_scope',
-                            'acceptance', 'title'), 'dispatch')
+                            'acceptance', 'title', 'thinking_level'), 'dispatch')
         acceptance = arguments.get('acceptance')
         if not isinstance(acceptance, list) or not 1 <= len(acceptance) <= 20:
             raise ValueError('dispatch 需要 1 到 20 条验收条件')
@@ -658,13 +661,39 @@ def _run(name, arguments):
 
 def build_server():
     server = Server('model-desk-brain')
+    adapter = brain_host_adapters.get_adapter(_CONTEXT.host if _CONTEXT is not None else None)
+    workbench = adapter.create_ui_app(_CONTEXT, _PANEL_URL)
+    if workbench is not None:
+        import workbench_mcp_app as ui_core
+
+        @server.list_resources()
+        async def _list_resources():
+            return workbench.resources() if app_enabled() else []
+
+        @server.read_resource()
+        async def _read_resource(uri):
+            if not app_enabled() or str(uri).rstrip('/') != ui_core.RESOURCE_URI:
+                raise ValueError('未知的模型工作台资源。')
+            return await anyio.to_thread.run_sync(workbench.read_resource)
+
+    def app_enabled():
+        return workbench is not None and adapter.supports_ui(server.request_context.session)
 
     @server.list_tools()
     async def _list_tools() -> list[types.Tool]:
-        return tool_definitions()
+        tools = tool_definitions()
+        return tools + workbench.tools() if app_enabled() else tools
 
     @server.call_tool()
     async def _call_tool(name: str, arguments: dict):
+        if workbench is not None and name in (ui_core.TOOL_OPEN, ui_core.TOOL_PANEL):
+            if not app_enabled():
+                return _error('需要在支持 MCP Apps 的宿主应用中打开。')
+            try:
+                handler = workbench.open if name == ui_core.TOOL_OPEN else workbench.proxy
+                return await anyio.to_thread.run_sync(handler, arguments or {})
+            except (ui_core.PanelError, ValueError, OSError) as error:
+                return _error(str(error))
         if name not in available_tools():
             return _error('未知的主脑工具')
         try:
@@ -731,13 +760,7 @@ def configure(args):
         native_session=args.native_session_id,
         operator_session=args.session_id, session_binding=args.session_binding,
         launcher=args.launcher)
-    if os.environ.get('MODEL_DESK_COMPLETION_HOST')=='dsh':
-        import dsh_notify
-        config=dsh_notify.config()
-        if (_CONTEXT.host!='dsh' or _CONTEXT.role!='brain'
-                or config['SESSION']!=_CONTEXT.native_session.value or config['OWNER']!=_CONTEXT.owner):
-            raise ValueError('DSH 通知通道与主脑启动身份不一致')
-        os.environ['MODEL_DESK_DSH_WAKE_BINDING']=_CONTEXT.binding_key
+    brain_host_adapters.configure_context(_CONTEXT)
     _TRANSPORT = None
     _ALLOW_SERVICE_START = bool(getattr(args, 'allow_service_start', False))
     return _CONTEXT
@@ -751,7 +774,7 @@ def main(argv=None) -> None:
     args = parse_args(argv)
     try:
         configure(args)
-    except (brain_context.ContextError, brain_transport.TransportError) as error:
+    except (brain_context.ContextError, brain_transport.TransportError, ValueError) as error:
         print('主脑 MCP 启动配置无效：' + _redact(str(error)), file=sys.stderr)
         raise SystemExit(2)
     anyio.run(serve)

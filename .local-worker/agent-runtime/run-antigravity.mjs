@@ -131,18 +131,266 @@ const runtime = createAcpRuntime({
   ...(job.timeout > 0 ? { timeoutMs: job.timeout * 1000 } : {}),
 });
 
+const KNOWN_REASONS = new Set([
+  'native_session_missing',
+  'model_unavailable',
+  'model_mismatch',
+  'thought_level_unsupported',
+  'thought_level_unavailable',
+  'thought_level_unverified',
+  'thought_level_mismatch',
+]);
+
+function extractConfigOptions(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return null;
+  for (const candidate of [
+    payload.configOptions,
+    payload.response?.configOptions,
+    payload.result?.configOptions,
+    payload.raw?.configOptions,
+    payload.session?.configOptions,
+  ]) {
+    if (Array.isArray(candidate)) return candidate;
+  }
+  return null;
+}
+
+function findConfigOption(configOptions, key) {
+  if (!Array.isArray(configOptions)) return null;
+  return configOptions.find(opt => opt && typeof opt === 'object'
+    && (opt.id === key || opt.category === key)) ?? null;
+}
+
+function flattenSelectOptions(options) {
+  if (!Array.isArray(options)) return [];
+  const out = [];
+  const seen = new Set();
+  const push = (value, name, description) => {
+    if (typeof value !== 'string' || !value || value === 'default' || seen.has(value)) return;
+    seen.add(value);
+    out.push({
+      value,
+      name: typeof name === 'string' && name ? name : value,
+      ...(typeof description === 'string' && description ? { description } : {}),
+    });
+  };
+  for (const item of options) {
+    if (!item) continue;
+    if (typeof item === 'string') {
+      push(item, item);
+    } else if (typeof item === 'object') {
+      if (Array.isArray(item.options)) {
+        for (const sub of item.options) {
+          if (typeof sub === 'string') push(sub, sub);
+          else if (sub && typeof sub === 'object') push(sub.value, sub.name, sub.description);
+        }
+      } else {
+        push(item.value, item.name, item.description);
+      }
+    }
+  }
+  return out;
+}
+
+function parseThoughtOption(configOptions) {
+  if (!Array.isArray(configOptions)) {
+    return { known: false, configurable: false, id: 'thought_level', options: [], currentValue: null };
+  }
+  const opt = findConfigOption(configOptions, 'thought_level');
+  if (!opt) {
+    return { known: true, configurable: false, id: 'thought_level', options: [], currentValue: null };
+  }
+  const options = flattenSelectOptions(opt.options);
+  const currentValue = typeof opt.currentValue === 'string' && opt.currentValue ? opt.currentValue : null;
+  return {
+    known: true,
+    configurable: options.length > 0,
+    id: typeof opt.id === 'string' && opt.id ? opt.id : 'thought_level',
+    options,
+    currentValue,
+  };
+}
+
+function parseModelValue(configOptions) {
+  const opt = findConfigOption(configOptions, 'model');
+  return (opt && typeof opt.currentValue === 'string' && opt.currentValue) ? opt.currentValue : null;
+}
+
 try {
-  if (!cancelled()) {
+  if (job.action === 'finalize') {
+    const original = await runtime.findSession({ sessionKey: job.session_key, agent: 'antigravity', cwd: job.cwd });
+    const sessionId = original?.agentSessionId ?? original?.backendSessionId;
+    if (!original || original.acpxRecordId !== job.session_key ||
+        typeof sessionId !== 'string' || sessionId !== job.expected_session_id ||
+        original.cwd !== job.cwd) throw new Error('recovery_identity_mismatch');
+    // A detached runtime has no retained owner. Require a backend close,
+    // since the default local release would only update the file store.
+    await runtime.close({ handle: original, reason: '工作台关闭中断任务的原会话', discardPersistentState: true });
+    emit({ type: 'finalize', session_key: job.session_key, session_id: sessionId, state: 'closed' });
+  } else if (!cancelled()) {
     handle = await runtime.ensureSession({ sessionKey: job.session_key, agent: 'antigravity', mode: 'persistent', cwd: job.cwd });
     const status = await runtime.getStatus({ handle });
     nativeSession = handle.agentSessionId ?? handle.backendSessionId;
     if (typeof nativeSession !== 'string' || !nativeSession) throw new Error('native_session_missing');
     if (job.action === 'catalog') {
-      emit({ type: 'catalog', models: status.models?.availableModels ?? [] });
+      const available = status.models?.availableModels ?? [];
+      const initialModelId = status.models?.currentModelId ?? null;
+      const initialOptions = extractConfigOptions(status);
+      const enriched = [];
+      for (const item of available) {
+        if (cancelled()) break;
+        let modelOptions = (initialModelId && item.modelId === initialModelId && initialOptions)
+          ? initialOptions
+          : null;
+        let probeFailed = false;
+        if (!modelOptions && typeof runtime.setConfigOption === 'function') {
+          try {
+            const receipt = await runtime.setConfigOption({ handle, key: 'model', value: item.modelId });
+            const candidate = extractConfigOptions(receipt);
+            if (candidate) {
+              const returnedModel = parseModelValue(candidate);
+              if (returnedModel === null || returnedModel === item.modelId) {
+                modelOptions = candidate;
+              } else {
+                probeFailed = true;
+              }
+            }
+          } catch (error) {
+            if (error?.code === -32000 && /authenticat/i.test(String(error?.message))) throw error;
+            probeFailed = true;
+          }
+        }
+        const parsed = (!probeFailed && modelOptions) ? parseThoughtOption(modelOptions) : null;
+        const thought = parsed && parsed.known
+          ? {
+              status: parsed.configurable ? 'supported' : 'unconfigurable',
+              config_id: parsed.id || 'thought_level',
+              configurable: parsed.configurable,
+              default_value: parsed.currentValue,
+              options: parsed.options,
+              levels: parsed.options.map(opt => opt.value),
+            }
+          : {
+              status: 'unknown',
+              config_id: 'thought_level',
+              configurable: false,
+              default_value: null,
+              options: [],
+              levels: [],
+            };
+        enriched.push({ ...item, thought_level: thought });
+      }
+      if (!cancelled()) emit({ type: 'catalog', models: enriched });
     } else if (!cancelled()) {
       if (!status.models?.availableModelIds.includes(job.model)) throw new Error('model_unavailable');
-      if (status.models.currentModelId !== job.model) await runtime.setModel({ handle, model: job.model });
-      if ((await runtime.getStatus({ handle })).models?.currentModelId !== job.model) throw new Error('model_mismatch');
+      const requestedThought = (typeof job.thought_level === 'string' && job.thought_level && job.thought_level !== 'default')
+        ? job.thought_level
+        : 'default';
+      let configOptions = extractConfigOptions(status);
+      let modelReceiptSource = configOptions ? 'acp_status' : null;
+      if (typeof runtime.setConfigOption === 'function') {
+        if (status.models.currentModelId !== job.model || !configOptions) {
+          try {
+            const modelReceipt = await runtime.setConfigOption({ handle, key: 'model', value: job.model });
+            const nextOptions = extractConfigOptions(modelReceipt);
+            if (nextOptions) {
+              configOptions = nextOptions;
+              modelReceiptSource = 'acp_config_options';
+            }
+          } catch (error) {
+            if (requestedThought !== 'default' || status.models.currentModelId !== job.model
+                || (error?.code === -32000 && /authenticat/i.test(String(error?.message)))) {
+              throw error;
+            }
+          }
+        }
+      } else if (status.models.currentModelId !== job.model) {
+        await runtime.setModel({ handle, model: job.model });
+      }
+      const afterModelStatus = await runtime.getStatus({ handle });
+      if (afterModelStatus?.models?.currentModelId !== job.model) throw new Error('model_mismatch');
+      const configModelId = parseModelValue(configOptions);
+      if (configModelId !== null && configModelId !== job.model) throw new Error('model_mismatch');
+
+      const initialThought = parseThoughtOption(configOptions);
+      let thoughtReceipt = {
+        requested: requestedThought,
+        applied: initialThought.known ? initialThought.currentValue : null,
+        verified: requestedThought === 'default' && Boolean(initialThought.known && initialThought.currentValue),
+        model: configModelId || job.model,
+        source: (initialThought.known && initialThought.currentValue) ? (modelReceiptSource || 'acp_config_options') : 'unknown',
+        available_levels: initialThought.known ? initialThought.options.map(opt => opt.value) : [],
+      };
+
+      if (requestedThought !== 'default' && !cancelled()) {
+        if (typeof runtime.setConfigOption !== 'function') {
+          emit({ type: 'thought_level', ...thoughtReceipt, verified: false });
+          throw new Error('thought_level_unsupported');
+        }
+        if (initialThought.known && (!initialThought.configurable || !thoughtReceipt.available_levels.includes(requestedThought))) {
+          emit({ type: 'thought_level', ...thoughtReceipt, verified: false });
+          throw new Error('thought_level_unavailable');
+        }
+        const configId = initialThought.id || 'thought_level';
+        const setReceipt = await runtime.setConfigOption({ handle, key: configId, value: requestedThought });
+        const receiptOptions = extractConfigOptions(setReceipt);
+        if (!receiptOptions) {
+          emit({ type: 'thought_level', ...thoughtReceipt, applied: null, verified: false, source: 'acp_set_config_option' });
+          throw new Error('thought_level_unverified');
+        }
+        const verifiedModel = parseModelValue(receiptOptions);
+        const verifiedThought = parseThoughtOption(receiptOptions);
+        const verifiedLevels = verifiedThought.known ? verifiedThought.options.map(opt => opt.value) : [];
+        if (verifiedModel !== null && verifiedModel !== job.model) {
+          emit({
+            type: 'thought_level',
+            requested: requestedThought,
+            applied: verifiedThought.currentValue,
+            verified: false,
+            model: verifiedModel,
+            source: 'acp_set_config_option',
+            available_levels: verifiedLevels,
+          });
+          throw new Error('model_mismatch');
+        }
+        if (!verifiedThought.known || !verifiedThought.configurable
+            || !verifiedLevels.includes(requestedThought)
+            || verifiedThought.currentValue !== requestedThought) {
+          emit({
+            type: 'thought_level',
+            requested: requestedThought,
+            applied: verifiedThought.currentValue,
+            verified: false,
+            model: verifiedModel || job.model,
+            source: 'acp_set_config_option',
+            available_levels: verifiedLevels,
+          });
+          throw new Error('thought_level_mismatch');
+        }
+        const postThoughtStatus = await runtime.getStatus({ handle });
+        if (postThoughtStatus?.models?.currentModelId !== job.model) {
+          emit({
+            type: 'thought_level',
+            requested: requestedThought,
+            applied: verifiedThought.currentValue,
+            verified: false,
+            model: postThoughtStatus?.models?.currentModelId || job.model,
+            source: 'acp_set_config_option',
+            available_levels: verifiedLevels,
+          });
+          throw new Error('model_mismatch');
+        }
+        thoughtReceipt = {
+          requested: requestedThought,
+          applied: verifiedThought.currentValue,
+          verified: true,
+          model: verifiedModel || job.model,
+          source: 'acp_set_config_option',
+          available_levels: verifiedLevels,
+        };
+      }
+      if (!cancelled()) {
       policy = {
         workspace: job.cwd,
         files: job.files,
@@ -157,6 +405,7 @@ try {
       };
       fs.writeFileSync(path.join(job.profile, 'config', 'modeldesk-policy.json'), JSON.stringify(policy), { flag: 'wx' });
       emit({ type: 'session', id: nativeSession });
+      emit({ type: 'thought_level', ...thoughtReceipt });
       if (!cancelled()) {
         const text = fs.readFileSync(job.prompt_file, 'utf8');
         fs.writeFileSync(job.attempt_file, nativeSession + '\n', { flag: 'wx' });
@@ -207,13 +456,17 @@ try {
           process.exitCode = 1;
         }
       }
+      }
     }
   }
-  if (!attempted && cancelled()) emit({ type: 'result', status: 'cancelled', outcome_unknown: false });
+  if (job.action !== 'finalize' && !attempted && cancelled()) {
+    emit({ type: 'result', status: 'cancelled', outcome_unknown: false });
+  }
 } catch (error) {
   const authorizationNeeded = error?.code === -32000 && /authenticat/i.test(String(error?.message));
+  const reason = KNOWN_REASONS.has(error?.message) ? error.message : null;
   emit({ type: 'error', code: authorizationNeeded ? 'agy_auth_required' : 'agy_runtime_error',
-    outcome_unknown: attempted && !ended });
+    ...(reason ? { reason } : {}), outcome_unknown: attempted && !ended });
   process.exitCode = 1;
 } finally {
   clearInterval(timer);

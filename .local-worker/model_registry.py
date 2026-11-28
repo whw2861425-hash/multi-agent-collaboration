@@ -193,6 +193,36 @@ def current_capability_identity(row):
         return None
 
 
+def codex_verification_view(row):
+    raw = row.get('account_verification') if isinstance(row.get('account_verification'), dict) else {}
+    slug = row.get('model') or ''
+    verified = (raw.get('verified') is True and raw.get('state') == 'verified'
+                and raw.get('source') == 'codex_turn_completed'
+                and raw.get('model') == slug and bool(raw.get('verified_at')))
+    if verified:
+        return {
+            'state': 'verified',
+            'verified': True,
+            'label': '账户已验证',
+            'verified_at': raw.get('verified_at'),
+            'model': slug,
+            'executor_version': raw.get('executor_version') or '',
+            'source': 'codex_turn_completed',
+            'note': '已由本机 Codex CLI 真实任务完成终态核实；不代表能力评分，额度与权限仍以当前账户为准。',
+        }
+    return {
+        'state': 'unverified',
+        'verified': False,
+        'label': '账户未验证',
+        'verified_at': None,
+        'task_id': None,
+        'model': slug,
+        'executor_version': '',
+        'source': 'declared_only',
+        'note': '仅按用户输入登记；本地 CLI 登录与预检不证明当前 ChatGPT 账户可调用此模型，需真实任务成功完成后才记为已验证。',
+    }
+
+
 def public_model(row):
     import model_agent_defaults
     row = normalize_row(dict(row))
@@ -207,6 +237,15 @@ def public_model(row):
     # is resolved from the installation rather than defaulted to unversioned-v1,
     # so the panel and the worker cannot reach different verdicts.
     public["subagent"] = model_capabilities.public_block(row, identity=current_capability_identity(row))
+    if row.get('provider') == 'codex':
+        public['account_verification'] = codex_verification_view(row)
+    if row.get('provider') == 'antigravity':
+        import antigravity_worker
+        try:
+            public['thought_level'] = antigravity_worker.normalize_thought_level(row.get('thought_level'))
+        except ValueError:
+            public['thought_level'] = row.get('thought_level')
+        public['antigravity_thought'] = antigravity_worker.model_thought_view(row)
     return public
 
 
@@ -422,6 +461,27 @@ def upsert_zcode_model(body, model_id=None):
     return public_model(row)
 
 
+def record_codex_verification(model_id, model_slug, *, task_id=None, executor_version=''):
+    if not REGISTRY.exists():
+        return None
+    with registry_lock():
+        data = read_registry()
+        row = next((m for m in data['models'] if m.get('id') == model_id), None)
+        if row is None or row.get('provider') != 'codex' or row.get('model') != model_slug:
+            return None
+        row['account_verification'] = {
+            'state': 'verified',
+            'verified': True,
+            'verified_at': now(),
+            'task_id': str(task_id or '')[:80] or None,
+            'model': model_slug,
+            'executor_version': str(executor_version or '')[:80],
+            'source': 'codex_turn_completed',
+        }
+        write_json(REGISTRY, data)
+    return public_model(row)
+
+
 def upsert_codex_model(body, model_id=None):
     import codex_worker
 
@@ -437,6 +497,10 @@ def upsert_codex_model(body, model_id=None):
         previous = next((row for row in data['models'] if row['id'] == ident), None)
         if previous and previous.get('provider') != 'codex':
             raise ValueError('模型标识已占用')
+        verification = (previous.get('account_verification')
+                        if previous and previous.get('model') == slug
+                        and isinstance(previous.get('account_verification'), dict)
+                        else {'state': 'unverified', 'verified': False, 'source': 'declared_only', 'model': slug})
         row = {'id': ident, 'name': str(body.get('name') or (previous or {}).get('name') or 'Codex · ' + slug)[:100],
                'model': slug, 'provider': 'codex', 'default_agent': 'codex',
                'enabled': body.get('enabled', (previous or {}).get('enabled', True)),
@@ -446,45 +510,72 @@ def upsert_codex_model(body, model_id=None):
                'thinking_level': 'default', 'agent_preset': 'standard', 'max_task_complexity': 'complex',
                'preferred_tasks': ['代码实现', '测试', '文档'],
                'capability_notes': '须由主控判断具体模型是否适合任务；本地 CLI 预检不验证账户模型的实际能力。',
-               'cost_preference': 'balanced'}
+               'cost_preference': 'balanced',
+               'account_verification': verification,
+               'subagent': (previous or {}).get('subagent') or model_capabilities.normalize_block(None, None)}
         if previous:
             data['models'][data['models'].index(previous)] = row
         else:
             data['models'].append(row)
+        if data.get('default_model') == ident and not row['enabled']:
+            data['default_model'] = next((m['id'] for m in data['models'] if m.get('enabled', True)), None)
         write_json(REGISTRY, data)
     return public_model(row)
 
 
 def upsert_antigravity_model(body, model_id=None):
     import antigravity_worker
-    if (set(body) - {'provider', 'model', 'default_agent', 'enabled', 'name'}
+    if (set(body) - {'provider', 'model', 'default_agent', 'enabled', 'name', 'thought_level'}
             or body.get('default_agent', 'antigravity') != 'antigravity'
             or type(body.get('enabled', True)) is not bool):
         raise ValueError('Antigravity 原生账户不接受 API、价格或其他执行端配置')
-    entry = next((row for row in antigravity_worker.catalog()['models']
-                  if row['modelId'] == body.get('model')), None)
-    if entry is None:
+    requested = body.get('model')
+    entry = antigravity_worker.catalog_model(requested)
+    disabling_existing = (model_id is not None and body.get('enabled') is False
+                          and isinstance(requested, str) and bool(requested))
+    resetting_default_existing = (model_id is not None and 'thought_level' in body
+                                  and body.get('thought_level') in (None, '', antigravity_worker.THOUGHT_DEFAULT)
+                                  and isinstance(requested, str) and bool(requested))
+    if entry is None and not disabling_existing and not resetting_default_existing:
         raise ValueError('请先读取 Antigravity 模型目录并选择已列出的模型')
-    model = entry['modelId']
-    ident = 'antigravity-' + hashlib.sha256(model.encode()).hexdigest()[:12]
+    model = entry['modelId'] if entry is not None else requested
+    ident = antigravity_worker.model_row_id(model)
     if model_id is not None and model_id != ident:
         raise ValueError('Antigravity 原生模型标识不可换绑')
+    if 'thought_level' in body:
+        thought_level = antigravity_worker.validate_thought_level(model, body['thought_level'], entry=entry)
+    else:
+        thought_level = None
     with registry_lock():
         data = read_registry()
         previous = next((item for item in data['models'] if item['id'] == ident), None)
         if previous and previous.get('provider') != 'antigravity':
             raise ValueError('模型标识已占用')
-        row = {'id': ident, 'name': str(body.get('name') or entry['name'])[:100],
+        if entry is None and (previous is None or previous.get('model') != model):
+            raise ValueError('请先读取 Antigravity 模型目录并选择已列出的模型')
+        if thought_level is None:
+            try:
+                thought_level = antigravity_worker.normalize_thought_level((previous or {}).get('thought_level'))
+            except ValueError:
+                thought_level = antigravity_worker.THOUGHT_DEFAULT
+        default_name = entry['name'] if entry is not None else (previous.get('name') or model)
+        row = {'id': ident, 'name': str(body.get('name') or (previous or {}).get('name') or default_name)[:100],
                'provider': 'antigravity', 'model': model, 'default_agent': 'antigravity',
+               'thought_level': thought_level,
                'api_base': '', 'secret': '', 'api_key_env': '', 'bypass_proxy': False,
                'enabled': body.get('enabled', previous.get('enabled', True) if previous else True),
                'created_at': previous['created_at'] if previous else now(),
                'max_input_tokens': 32768, 'max_output_tokens': 8192, 'thinking_level': 'default',
                'agent_preset': 'standard', 'last_check': None, 'max_task_complexity': 'medium',
-               'preferred_tasks': [], 'capability_notes': '原生账户只读执行，逐任务用量未知',
+               'preferred_tasks': [], 'capability_notes': '原生账户只读或隔离工作区执行，逐任务用量未知；能力不硬编码',
                'cost_preference': 'balanced', 'pricing_cny': None,
-               'subagent': model_capabilities.normalize_block(None, None)}
-        data['models'] = [item for item in data['models'] if item['id'] != ident] + [row]
+               'subagent': (previous or {}).get('subagent') or model_capabilities.normalize_block(None, None)}
+        if previous:
+            data['models'][data['models'].index(previous)] = row
+        else:
+            data['models'].append(row)
+        if data.get('default_model') == ident and not row['enabled']:
+            data['default_model'] = next((m['id'] for m in data['models'] if m.get('enabled', True)), None)
         write_json(REGISTRY, data)
     return public_model(row)
 

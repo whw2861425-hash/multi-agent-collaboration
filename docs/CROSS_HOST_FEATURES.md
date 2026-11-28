@@ -1,5 +1,27 @@
 # 跨主脑功能更新约定
 
+## DSH 只读任务的单次思考档位
+
+Codex 和 DSH 主脑的 `brain_route_preview`、`brain_dispatch` 共用任务级校验，与 CLI 一样只在 DSH 使用官方 DeepSeek 的只读任务上接收 `off` 或 `low`。控制器冻结档位，DSH 的请求网关应用该档位。空正文的只读终态记为失败。模型默认档位及输出上限继续由原模型配置管理。
+
+## DSH / Codex / Antigravity 三主控解耦与独立插件化（2026-11-28 源码候选）
+
+主脑协作核心与工作台 UI 层已按“宿主中立核心 + 宿主适配器注册表 + 三端独立插件包”完成解耦：
+
+- **宿主中立 UI 层（`.local-worker/workbench_mcp_app.py`）**：将工作台单文件 HTML 打包、白名单回环代理与项目绑定只读应用基类从 `codex_mcp_server.py` 抽离；`codex_mcp_server.py` 保留既有公开符号与 Codex 线程目录查询，向后兼容旧配置。
+- **宿主适配器注册表（`.local-worker/brain_host_adapters.py`）**：将 `brain_mcp_server.py` 中原先按 `dsh` / `antigravity` 硬编码的扩展分支收敛为声明式适配器注册（`dsh`：唤醒钩子；`codex`：协商 `openai/ui` 只读面板 `codex_brain_app.py`；`antigravity`：协商 `com.google.antigravity/ui` 侧栏 `antigravity_mcp_app.py`；未知宿主自动回退为纯宿主中立工具），并在 `configure_context` 对错配的完成通知宿主保持 fail-closed 拒绝。
+- **三端独立插件包**：
+  - **DSH**：`integrations/dsh-brain/`（既有 11 文件 Cordis 插件，保持兼容）。
+  - **Codex**：`integrations/codex-brain/prepare_codex_brain.py` 生成独立项目范围插件包。`.codex-plugin/plugin.json` 指向 `.mcp.json` 和技能目录，通过 `brain_mcp_server.py --host codex` 提供预检、派发、交付、独立验收、整改与集成。另附独立 MCP 配置用的 `codex_mcp.toml`。参见 [Codex 主脑插件](../integrations/codex-brain/README.md)。
+  - **Antigravity**：升级 `integrations/antigravity/prepare_modeldesk.py` 的 `--plugin-output`，生成完整自包含插件包（`plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/model-desk-brain/SKILL.md`、`README.md`），彻底解除 `antigravity_mcp_app.py` 对 `codex_mcp_server.py` 的导入依赖。
+- **验证边界**：离线回归覆盖模块零跨宿主导入断言、三宿主独立插件配置生成与原子回滚、三宿主完整 mock 派发/状态/交付/独立验收闭环及跨宿主所有权隔离；不代表三端桌面原生 GUI 人工点验已完成，原生会话核实与 Codex/Antigravity 原生完成唤醒仍如实保持未支持。
+
+## Antigravity 最小可移植主脑 MCP 入口（2026-11-28 源码候选）
+
+新增项目范围配置生成器 `integrations/antigravity/prepare_modeldesk.py` 与使用指引 [integrations/antigravity/README.md](../integrations/antigravity/README.md)，面向官方 Antigravity（`https://antigravity.google/docs/cli/mcp/`）支持的工作区 `.agents/mcp_config.json` 与插件 `mcp_config.json`。入口直接复用既有 `brain_mcp_server.py --host antigravity` 与公共候选、路由预览、派发、状态、交付、独立验收、整改与计划接口，不新增协议、不启用自动启动服务、不修改真实 Antigravity 全局设置、不安装插件，也不注册进隔离执行器。
+
+生成器校验本机绝对工作台、Python 与项目目录（适用含空格路径），默认输出到标准输出，传入 `--output` 时只创建尚不存在的单一文件并拒绝覆盖已有配置。未显式绑定会话时固定为 `unknown`，变更工具保持拒绝；显式 `--session-binding user_bound --session-id <id>` 时沿用既有项目与责任绑定约束。首轮回复通过共享 `brain_preflight.user_signal` 说明真实候选；尚无可靠原生聊天身份、后台通知/自动唤醒或原生内联工作台显示的实际证据（不暴露 `brain_wait` / `brain_wakeup_probe`）。当前仅覆盖生成器与离线 stdio/HTTP 协议检查，真实 Antigravity CLI/GUI 测试由主脑单独处理，不称 Antigravity 已达到完整原生主脑支持。
+
 ## Codex 作为执行端
 
 DSH 和 Codex 主控共用模型归属、原生额度授权、队列和验收；执行适配器由独立的 Codex CLI 子进程承担。DSH 沿用现有正式主控工具及请求身份，无需安装额外聊天桥。旧常驻后台或旧内联页面需要重新加载源码才能显示新卡片。适配版本、配置入口和实测边界见 [Codex 执行端](EXECUTION_ENDPOINTS.md#codex-执行端)。
@@ -159,7 +181,7 @@ DSH 项目范围使用原生 `workspace-write` 策略并追加工具参数校验
 
 本次验证包括保存与任务快照的离线控制器测试、Codex/DSH 浏览器模拟视图、已安装 Pi/DSH 执行器连接本地模拟提供方的工具测试；不代表消耗真实模型额度的任务验收或两宿主桌面 GUI 人工验收。
 
-通用能力更新必须覆盖全部已支持的主脑；当前为 Codex、DSH。WorkBuddy 尚在适配中，不算已完成支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
+通用能力更新必须覆盖全部已支持的主脑；当前完整主脑宿主为 Codex、DSH。Antigravity 提供项目级 MCP 工具与 App 侧栏，尚无可靠原生聊天身份或完成通知；WorkBuddy 尚在适配中，均不算已完成完整主脑支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
 
 ## 更新步骤
 
@@ -181,13 +203,20 @@ Codex/DSH 的正式主脑工具同时提供 `brain_finalize`、`brain_integrate`
 |---|---|---|---|
 | Codex | 全局 AGENTS 首次响应调用 `collaboration_status.py --project <受信项目>` | `brain_gateway._candidates` 与通用 `brain_mcp_server._preflight_signal` | CLI/规则安装检查；新聊天原生呈现须人工确认 |
 | DSH | 插件首次响应调用 `brain_preflight`，展示 `user_signal.text` | 同一候选解析与状态生成函数 | 用户已确认 0.2.10 已运行服务下的工作台与状态信号；独立冷启动失败，0.2.11 候选修复 |
+| Antigravity（最小 MCP 入口） | 工作区 `.agents/mcp_config.json` 或插件 `mcp_config.json` 挂载 `brain_mcp_server.py --host antigravity`，首轮调用 `brain_preflight` 展示 `user_signal.text` | 同一候选解析与 `_preflight_signal`（未显式绑定会话时为 `unknown`/`unavailable`，显式 `user_bound` 按真实开关与候选返回） | 配置生成器与离线 stdio/HTTP 首轮预检；App 侧栏的验证单独记录 |
 | 后续主脑 | 适配时接入原生首轮触发或全局规则 | 沿用相同数据和状态语义 | 未适配时保持未支持 |
 
 绿色表示本轮预检有明确项目、开关可读且开启、所需责任绑定可用、有当前范围内的可派发候选。灰色表示关闭，黄色表示已连接/本地链路可用但没有可派发候选，红色表示预检失败。开关开启本身不足以显示绿色。
 
-Codex 沿用现有本地 CLI 派发，无需建立 DSH 使用的 broker 会话；项目来自受信调用目录，不能声称宿主二次核实。DSH 需要原生会话绑定及 broker 连接。二者都不因信号声称已实测模型 API 可达、任务成功或质量保证。只在首次回复及状态变化时显示，不每轮重复。
+Codex CLI 从受信调用目录读取项目，优先使用同一安装中运行的工作台后台候选。后台未运行时使用本进程预检。若候选读取接口返回 404，先通过就绪接口核对安装路径，再决定是否使用本进程预检。DSH 通过原生会话绑定和 broker 连接读取同一候选解析器的结果。状态行仅在首次回复及状态变化时显示，实际派发与执行模型 API 另有验证。
 
 回复提示由模型遵循指令输出，不是宿主强制渲染层。插件/规则完全未加载时无法保证提示出现；没有看到状态行，不应默认架构正确加载。Codex 全局规则更新后应新建聊天验证，旧聊天不承诺自动重载；用户可以在旧聊天明确要求重新预检。
+
+## Antigravity App 项目侧栏
+
+Antigravity App 2.34 及以上通过 MCP Apps 打开固定项目的模型工作台侧栏。侧栏复用工作台界面与受限回环代理，仅提供查看和预览。项目由已加载的插件配置明确指定。需要派发或验收时，由显式 `user_bound` 会话使用现有主脑工具。命令行仍使用原有文本工具。
+
+在 Windows Antigravity App 2.36 的项目会话中点击插件菜单，实测侧栏渲染、项目绑定和实时任务状态，并在同一会话完成一次模型发起的 `open_model_desk` 调用。离线 stdio 回归覆盖 App 能力协商和项目边界，另有 Codex MCP 和共享面板回归。参见 [Antigravity 主脑入口](../integrations/antigravity/README.md)。
 
 ## 执行端独立开关
 

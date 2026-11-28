@@ -3,6 +3,8 @@
 Adapters supply fixed reason codes at the failing boundary. No error-message
 parsing, model calls, filesystem access, settings mutation or repair on reads.
 """
+import execution_resources
+import model_router
 import model_scope
 
 
@@ -68,7 +70,110 @@ def runtime(code, *, issues=None):
             'read_only': True, 'source': 'local_precheck'}
 
 
-def diagnose(row, settings):
+def _connectivity_summary(row, info, *, moment=None):
+    """Pure observed-only connectivity summary for one endpoint diagnostic."""
+    endpoint_id = row.get('id')
+    native = endpoint_id in {'workbuddy', 'zcode', 'codex', 'antigravity'}
+    models = [m for m in (row.get('models') or []) if isinstance(m, dict)]
+    per_model = []
+    for model in models:
+        verdict = model_router.describe_connectivity(
+            model, runtime=info if native else None, moment=moment)
+        item = {
+            'model_id': model.get('id') or '',
+            'model_name': model.get('name') or model.get('id') or '',
+            'model': model.get('model') or '',
+            'enabled': bool(model.get('enabled', True)),
+            'state': verdict['state'],
+            'label': verdict['label'],
+            'observed': verdict['observed'],
+            'blocked': verdict['blocked'],
+            'stale': verdict['stale'],
+            'kind': verdict['kind'],
+            'checked_at': verdict['checked_at'],
+            'age_seconds': verdict['age_seconds'],
+            'reason': verdict['reason'],
+            'source': verdict['source'],
+        }
+        if endpoint_id == 'codex' and isinstance(model.get('account_verification'), dict):
+            item['account_verification'] = dict(model['account_verification'])
+        per_model.append(item)
+
+    if native:
+        base = model_router.describe_connectivity({'provider': endpoint_id}, runtime=info, moment=moment)
+        return {
+            'schema': 1,
+            'state': base['state'],
+            'label': base['label'],
+            'detail': base['reason'] or base['label'],
+            'observed': base['observed'],
+            'blocked': False,
+            'stale': base['stale'],
+            'remote_probed': False,
+            'freshness_seconds': model_router.CONNECTIVITY_BLOCK_SECONDS,
+            'source': base['source'],
+            'models': per_model,
+            'read_only': True,
+            'note': '仅展示本地已观察到的通道/目录/任务核验事实，不探测远端模型服务；未知状态如实保留。',
+        }
+
+    relevant_ids = set(row.get('auto_candidate_ids') or [])
+    relevant = [item for item in per_model if item['model_id'] in relevant_ids] if relevant_ids else [
+        item for item in per_model if item['enabled']]
+    if not relevant:
+        relevant = per_model
+
+    if not relevant:
+        state, label, detail, blocked, stale, observed, source = (
+            'unknown', '连接状态未知（暂无已配置模型）',
+            '此执行端尚无已配置模型，未观察到连接检查结果。', False, False, False, 'none')
+    else:
+        blocked_items = [item for item in relevant if item['blocked']]
+        stale_items = [item for item in relevant if item['stale'] and not item['blocked']]
+        ok_items = [item for item in relevant if item['state'] == 'observed_ok']
+        unknown_items = [item for item in relevant if item['state'] == 'unknown']
+        if blocked_items and len(blocked_items) == len(relevant):
+            state, label, blocked, stale, observed, source = (
+                'failed_fresh', '近期连接测试失败（新鲜期内阻断自动路由）', True, False, True, 'model.last_check')
+            detail = '；'.join(f"{item['model_name']}：{item['reason'] or item['label']}" for item in blocked_items[:3])
+        elif blocked_items:
+            state, label, blocked, stale, observed, source = (
+                'partial_failed_fresh', '部分模型近期连接测试失败', False, False, True, 'model.last_check')
+            detail = '；'.join(f"{item['model_name']}：{item['label']}" for item in blocked_items[:3])
+        elif stale_items:
+            state, label, blocked, stale, observed, source = (
+                'failed_stale', '存在已过期或只读可达性失败（不再阻断，派发前重检）', False, True, True, 'model.last_check')
+            detail = '；'.join(f"{item['model_name']}：{item['reason'] or item['label']}" for item in stale_items[:3])
+        elif ok_items and not unknown_items:
+            state, label, blocked, stale, observed, source = (
+                'observed_ok', '已观察到连接检查通过（历史快照，非实时探测）', False, False, True, 'model.last_check')
+            detail = '已保存的最近连接检查为通过；不代表当前实时探测，仍以派发时结果为准。'
+        elif ok_items:
+            state, label, blocked, stale, observed, source = (
+                'partial_observed', '部分模型已有连接检查记录，其余未知', False, False, True, 'model.last_check')
+            detail = f'已测试 {len(ok_items)} 个模型，另有 {len(unknown_items)} 个模型尚未测试（保持未知）。'
+        else:
+            state, label, detail, blocked, stale, observed, source = (
+                'unknown', '连接状态未知（尚未执行连接测试）',
+                '尚未观察到已保存的连接检查记录；保持未知，不会在诊断时自动发起网络探测。', False, False, False, 'none')
+    return {
+        'schema': 1,
+        'state': state,
+        'label': label,
+        'detail': detail,
+        'observed': observed,
+        'blocked': blocked,
+        'stale': stale,
+        'remote_probed': False,
+        'freshness_seconds': model_router.CONNECTIVITY_BLOCK_SECONDS,
+        'source': source,
+        'models': per_model,
+        'read_only': True,
+        'note': '复用 connectivity_verdict 的 900 秒失败新鲜度规则；仅展示已观察到的检查结果，未测试保持未知，不新增网络探测或全局熔断。',
+    }
+
+
+def diagnose(row, settings, *, reservations=None, registry_error='', moment=None):
     """Explain saved controls + adapter facts; never replace routing/task gates."""
     codes=[]
     if row.get('readable') is not True: codes.append('endpoint_config_unreadable')
@@ -105,6 +210,10 @@ def diagnose(row, settings):
         if limited: codes.append('native_limits_unsupported')
     issues=[reason(c,row.get('id')) for c in dict.fromkeys(codes)]
     code=issues[0]['code'] if issues else 'auto_connect_pending' if info.get('auto_connect_pending') else 'runtime_ready'
+    connectivity=_connectivity_summary(row,info,moment=moment)
+    concurrency=execution_resources.describe_endpoint_concurrency(
+        row.get('id'),models,settings,runtime=info,reservations=reservations,registry_error=registry_error)
     return {'schema':1, **reason(code,row.get('id')), 'issues':issues,'runtime_ready':info.get('ready') is True,
-            'precheck_passed':not issues, 'read_only':True,'source':'local_precheck',
+            'precheck_passed':not issues, 'connectivity':connectivity, 'concurrency':concurrency,
+            'read_only':True,'source':'local_precheck',
             'note':'这是当前自动路由的本地预检，不证明模型服务、账户授权、任务资源或实际执行已通过。'}

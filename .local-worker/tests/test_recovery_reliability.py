@@ -725,6 +725,7 @@ class ExitGraceTests(Sandbox):
         for engine in ('pi', 'dsh'):
             events = '\n'.join(json.dumps(item) for item in [
                 {'type': 'session', 'session_id': 'fixture'},
+                {'type': 'text_delta', 'text': 'fixture answer'},
                 {'type': 'result', 'result': {'status': 'completed', 'stopReason': 'end_turn'}}]) + '\n'
             code, task, _ = self._run('test-failure-' + engine, FakeAcpProcess(events), engine, 'fixture test')
             view = execution_result.project(task)
@@ -738,7 +739,9 @@ class ExitGraceTests(Sandbox):
 
     def test_process_close_failure_does_not_publish_completed_early(self):
         import execution_result
-        events = json.dumps({'type': 'result', 'result': {'status': 'completed'}}) + '\n'
+        events = '\n'.join(json.dumps(item) for item in [
+            {'type': 'text_delta', 'text': 'fixture answer'},
+            {'type': 'result', 'result': {'status': 'completed'}}]) + '\n'
         process = FakeAcpProcess(events)
         def broken_close():
             task = registry.read_task(registry.RUNS / 'close-failure')

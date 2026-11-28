@@ -1011,3 +1011,52 @@ h1{font-size:18px}
   .onboarding-guide{padding:11px 12px}
   .status-legend{padding:7px 9px}
 }
+
+/* ---------- task templates & structured route preview ---------- */
+.task-templates{margin:0 0 14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--inset);min-width:0}
+.task-templates-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;margin-bottom:8px}
+.task-templates-title{font-size:11px;font-weight:650;color:var(--ink-soft)}
+.task-template-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.task-template-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);text-align:left;min-width:0}
+.task-template-btn:hover:not(:disabled){border-color:var(--line-strong);background:var(--surface-hover)}
+.task-template-btn.active{border-color:var(--accent);background:var(--purple-light)}
+.task-template-btn strong{font-size:12px;font-weight:650;color:var(--ink);overflow-wrap:anywhere}
+.task-template-btn span{font-size:10px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.task-template-status{margin:8px 0 0}
+
+.route-preview-box{margin-top:10px;min-width:0}
+.route-preview-idle{margin:0}
+.rp-card{border:1px solid var(--line-strong);border-radius:8px;padding:11px 12px;background:var(--surface);display:flex;flex-direction:column;gap:9px;min-width:0}
+.rp-card.is-ok{border-left:3px solid var(--green)}
+.rp-card.is-error{border-left:3px solid var(--red)}
+.rp-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0}
+.rp-mode{font-size:11px;font-weight:600;color:var(--ink-soft);overflow-wrap:anywhere}
+.rp-reason{margin:0;font-size:11px;line-height:1.6;color:var(--ink);overflow-wrap:anywhere}
+.rp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.rp-fact{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--inset);display:flex;flex-direction:column;gap:2px;min-width:0}
+.rp-fact .label{font-size:9px;color:var(--faint)}
+.rp-fact strong{font-size:11px;font-weight:650;color:var(--ink);overflow-wrap:anywhere}
+.rp-fact code{font-family:var(--mono);font-size:10px;color:var(--code-ink);overflow-wrap:anywhere}
+.rp-fact small{font-size:10px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.rp-section{border-top:1px dashed var(--line);padding-top:8px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.rp-section-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:11px;font-weight:650;color:var(--ink-soft)}
+.rp-access-summary{margin:0;font-size:11px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.rp-access-meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted);overflow-wrap:anywhere}
+.rp-access-meta code{font-family:var(--mono);font-size:10px;color:var(--code-ink)}
+.rp-note,.rp-foot{margin:0;font-size:10px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.rp-foot{border-top:1px solid var(--line);padding-top:7px;color:var(--faint)}
+.rp-warnings ul{margin:0;padding-left:16px;font-size:10px;line-height:1.55;color:var(--orange)}
+.rp-warnings li{overflow-wrap:anywhere}
+.rp-candidate-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.rp-candidate{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--inset);display:flex;flex-direction:column;gap:4px;min-width:0}
+.rp-candidate.is-selected{border-color:var(--green);background:var(--green-bg)}
+.rp-candidate.is-excluded{border-color:var(--line)}
+.rp-candidate-head{display:flex;align-items:center;flex-wrap:wrap;gap:5px 7px;min-width:0;font-size:11px}
+.rp-candidate-head strong{color:var(--ink);overflow-wrap:anywhere}
+.rp-candidate-head code{font-family:var(--mono);font-size:10px;color:var(--code-ink);overflow-wrap:anywhere}
+.rp-candidate-agent,.rp-candidate-access{font-size:10px;color:var(--muted);overflow-wrap:anywhere}
+.rp-candidate-reason{margin:0;font-size:10px;line-height:1.55;color:var(--ink-soft);overflow-wrap:anywhere}
+@media(max-width:640px){
+  .task-template-list{grid-template-columns:1fr}
+  .rp-grid{grid-template-columns:1fr}
+}

@@ -1,9 +1,9 @@
 """Provider-specific thinking controls and read-only engine-default discovery.
 
-Two separate concepts live here and must never be conflated:
-
 * the *immutable user default* -- ``model['thinking_level']``, stored in the
-  registry and only changed by an explicit panel action; and
+  registry and only changed by an explicit panel action;
+* an optional *task selection* for DSH read-only requests to official DeepSeek,
+  frozen in the task record; and
 * the *per-task probe state* -- what one real task actually managed to verify
   about the running engine, recorded on that task's record.
 
@@ -23,6 +23,7 @@ import model_registry as registry
 import deepseek_billing
 
 LABELS = {'default': '沿用默认', 'off': '关闭', 'low': '低', 'medium': '中', 'high': '高', 'xhigh': '超高', 'max': '最高'}
+TASK_LEVELS = ('off', 'low')
 DEEPSEEK_DOC = 'https://api-docs.deepseek.com/guides/thinking_mode/'
 
 # One metadata probe is up to two total attempts with a 30 second read timeout
@@ -359,6 +360,27 @@ def prepare_for_task(model, cancel=None, probe_fn=None, moment=None, sleep=None)
         '无法确认该模型支持所选思考等级“%s”：引擎元数据不可用，或缓存已超过 %d 秒。'
         '请把等级改回“沿用默认”，或在面板重新读取引擎默认后再派发；本次未发送任何推理请求。'
         % (selected, CACHE_MAX_AGE_SECONDS))
+
+
+def task_level(requested, parent=None):
+    """Resolve an explicit short-review level or inherit the original task's selection."""
+    if requested is not None and requested not in TASK_LEVELS:
+        raise ValueError('任务级思考等级仅支持 off 或 low')
+    if parent is None:
+        return requested
+    inherited = parent.get('task_thinking_level')
+    if requested is not None and requested != inherited:
+        raise ValueError('续接和整改保持原任务的思考等级，请新建任务以选择其他等级')
+    return inherited
+
+
+def task_model(model, level, *, engine, kind):
+    """Apply the frozen choice to this DSH request without changing its saved model."""
+    if level is None:
+        return model
+    if level not in TASK_LEVELS or engine != 'dsh' or kind != 'chat' or not deepseek_billing.is_official(model):
+        raise ValueError('任务级思考等级仅适用于 DSH 的 DeepSeek 官方只读任务')
+    return {**model, 'thinking_level': level}
 
 
 def validate(model):

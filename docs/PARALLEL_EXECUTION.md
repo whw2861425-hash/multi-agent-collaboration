@@ -14,6 +14,7 @@
   任意域名/IP 别名不能全部自动识别；明确共享资源应使用同一公开连接或额外归并组。
 - 同一项目的隔离工作区任务可并行；未隔离编辑任务取得独占项目占用，不能与它们重叠。
   非 Git 项目不自动初始化 Git；跨项目且后端独立的任务仍可受全局上限调度。
+- 共享派发预览（`/api/route-preview`、`brain_route_preview`）与执行端就绪诊断（`execution_endpoints`、`brain_candidates`）现复用 `execution_resources` 的只读投影，直接解释当前全局并发容量（默认 1）、同账号/同后端共享互斥锁（例如 Codex / Antigravity 同账号多模型、同主机端口的本地/API 模型、同一 WorkBuddy profile 或 ZCode 安装通道）、开启金额上限时的付费任务串行锁，以及未隔离编辑任务的独占项目锁；同时明确保留其他独立端点与隔离 Git 工作区的可并行语义。只读解释不放宽共享账户互斥，也不修改默认并发上限。
 - 记录、会话与索引文件归原项目；索引描述执行副本。DSH/Pi 仅能直接读取本任务的
   controller context，不能借此写记录、通过终端访问记录或读取其他任务上下文。
 - 执行器 `completed` 后，控制器还需提交成果与释放资源。`controller_finalization`

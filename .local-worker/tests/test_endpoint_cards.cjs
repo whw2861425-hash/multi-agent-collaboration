@@ -55,6 +55,12 @@ const directory=path.resolve(__dirname,'../panel');
             Object.assign(row,block.values);data={ok:true};if(block.values.access_mode)row.runtime.access_mode=block.values.access_mode;
             if(block.values.native_setup)Object.assign(row.runtime.configuration_values,block.values.native_setup);
             if(block.values.native_selection)row.model.native_selection.options.reasoningLevel=block.values.native_selection.reasoning;
+            if(block.id==='codex'&&block.values.register_native_model){
+              const payload=block.values.register_native_model;
+              const picked={id:'codex-fixture',provider:'codex',default_agent:'codex',
+                model:payload.model,name:payload.name||('Codex · '+payload.model)};
+              row.model=picked;row.models.push(picked);row.current_model=picked.id;fixture.models.push(picked);
+            }
             if(block.values.native_model){
               const picked=block.id==='codex'?{...model,id:'codex-fixture',provider:'codex',default_agent:'codex',
                 model:block.values.native_model,name:'Codex · fixture-model'}:
@@ -204,14 +210,14 @@ const directory=path.resolve(__dirname,'../panel');
       await page.locator('#task-dialog .dialog-footer .close-dialog').click();
       await page.locator('[data-endpoint-expand="codex"]').click();
       await page.locator('[data-endpoint-tab="models"]').click();
-      await page.locator('[data-codex-selection] input').fill('fixture-model');
-      await page.locator('[data-codex-selection] button').click();
-      await page.waitForFunction(()=>document.querySelector('[data-endpoint-id="codex"] .model-code').textContent==='fixture-model');
-      assert.ok(writes.some(w=>w.body.endpoint_settings?.id==='codex'&&w.body.endpoint_settings.values.native_model==='fixture-model'));
+      await page.locator('[data-codex-selection] input[name="native_model"]').fill('fixture-model');
+      await page.locator('[data-codex-selection] button[type="submit"]').click();
+      await page.waitForFunction(()=>document.querySelector('[data-endpoint-id="codex"] .model-code').textContent.includes('fixture-model'));
+      assert.ok(writes.some(w=>w.body.endpoint_settings?.id==='codex'&&w.body.endpoint_settings.values.register_native_model.model==='fixture-model'));
       await page.locator('#endpoint-dialog > .endpoint-modal > .dialog-heading .close-dialog').click();
       await page.locator('[data-endpoint-toggle="codex"]').click();
       await page.waitForFunction(()=>document.querySelector('[data-endpoint-toggle="codex"]').getAttribute('aria-checked')==='true');
-      assert.equal(fixture.workflow.enabled,true);
+      assert.equal(fixture.execution_endpoints.rows.find(e=>e.id==='codex').enabled,true);
       for(const width of [1100,736,390]){
         await page.setViewportSize({width,height:1000});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${host} ${width}px overflow`);

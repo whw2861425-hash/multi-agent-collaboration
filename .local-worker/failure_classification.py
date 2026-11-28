@@ -141,6 +141,7 @@ _SYSTEM_RULES = (
 
 SYSTEM_REASONS = frozenset(reason for reason, _ in _SYSTEM_RULES) | {'explicit_system', 'record_write_error', 'session_close_error', 'request_outcome_unknown'}
 QUALITY_REASONS = frozenset({'verified_quality_gap'})
+CONNECTIVITY_REASONS = frozenset({'network_error', 'server_rate_limited', 'server_error'})
 
 _CANCELLED_REASONS = frozenset({'cancelled'})
 
@@ -382,6 +383,99 @@ def is_model_quality(finding):
 
 def is_system_excluded(finding):
     return bool(_dict(finding).get('system_excluded'))
+
+
+def is_connectivity_failure(finding):
+    item = _dict(finding)
+    return bool(item.get('outcome') == OUTCOME_SYSTEM and item.get('reason') in CONNECTIVITY_REASONS)
+
+
+def _record_timestamp(record):
+    for field in ('ended_at', 'updated_at', 'created_at'):
+        value = record.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ''
+
+
+def _sort_timestamp(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith('Z'):
+        text = text[:-1] + '+00:00'
+    try:
+        from datetime import datetime, timezone
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def connectivity_observations(history, *, model_id=None, report=None):
+    """Pure read-only latest observed connectivity-relevant task evidence per model.
+
+    Never mutates records, never invents health from missing evidence, and never
+    acts as a global circuit breaker. A later completed task supersedes an older
+    connectivity failure for the same model.
+    """
+    records = [r for r in (history or []) if isinstance(r, dict)]
+    if report is None:
+        findings = [classify(record) for record in records]
+    else:
+        raw = report.get('findings') if isinstance(report, dict) else None
+        if isinstance(raw, list) and len(raw) == len(records):
+            findings = raw
+        else:
+            by_id = {f.get('task_id'): f for f in (raw or []) if isinstance(f, dict) and f.get('task_id')}
+            findings = [by_id.get(_id(record)) or classify(record) for record in records]
+
+    latest = {}
+    for index, (record, finding) in enumerate(zip(records, findings)):
+        mid = _text(record.get('model_id') or finding.get('model_id')).strip()
+        if not mid or (model_id is not None and mid != model_id):
+            continue
+        status = _text(record.get('status')).strip().lower()
+        conn_fail = is_connectivity_failure(finding)
+        completed = status in ('completed', 'success', 'succeeded', 'done')
+        if not conn_fail and not completed:
+            continue
+        at = _record_timestamp(record)
+        ts = _sort_timestamp(at)
+        prev = latest.get(mid)
+        replace = False
+        if prev is None:
+            replace = True
+        elif ts is not None and prev['ts'] is not None:
+            replace = ts > prev['ts'] or (ts == prev['ts'] and index > prev['index'])
+        elif ts is not None and prev['ts'] is None:
+            replace = True
+        elif ts is None and prev['ts'] is None:
+            replace = index > prev['index']
+        if replace:
+            latest[mid] = {'ts': ts, 'index': index, 'at': at or None, 'conn_fail': conn_fail, 'finding': finding}
+
+    result = {}
+    for mid, item in latest.items():
+        if not item['conn_fail']:
+            continue
+        finding = item['finding']
+        reason = finding.get('reason') or 'network_error'
+        result[mid] = {
+            'schema': SCHEMA,
+            'model_id': mid,
+            'state': 'task_connectivity_failed',
+            'reason': reason,
+            'label': finding.get('label') or _reason_label(reason),
+            'task_id': finding.get('task_id') or '',
+            'at': item['at'],
+            'source': finding.get('source') or 'executor_field',
+            'evidence': list(finding.get('evidence') or []),
+            'read_only': True,
+        }
+    return result
 
 
 def family_index(history):

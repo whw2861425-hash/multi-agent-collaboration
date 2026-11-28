@@ -7,8 +7,98 @@ let zcodeSetupDraft = null;
 let zcodeModelDraft = null;
 let zcodeReasoningDraft = null;
 let antigravityModelDraft = null;
+let antigravityThoughtDraft = null;
+let codexModelDraft = '';
+let codexNameDraft = '';
+let lastEndpointConnectionsKey = '';
 let codexUsagePending = false;
 const nativeAccounts = ['workbuddy','zcode','codex','antigravity'];
+const multiModelNative = ['codex','antigravity'];
+const ANTIGRAVITY_THOUGHT_LABELS = {default:'原生默认',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',off:'关闭',none:'关闭'};
+
+function agyThoughtValueLabel(value,optionName=''){
+  if(!value||value==='default')return '原生默认';
+  const cn=ANTIGRAVITY_THOUGHT_LABELS[value];
+  if(cn)return `${cn} / ${value}`;
+  if(optionName&&optionName!==value)return `${optionName} / ${value}`;
+  return String(value);
+}
+function agyCatalogThought(catalogEntry){
+  const raw=catalogEntry?.thought_level;
+  if(!raw||typeof raw!=='object')return {status:'unknown',configurable:false,default_value:null,options:[],levels:[]};
+  const options=Array.isArray(raw.options)
+    ?raw.options.filter(o=>o&&typeof o.value==='string'&&o.value&&o.value!=='default')
+    :(Array.isArray(raw.levels)?raw.levels.filter(v=>typeof v==='string'&&v&&v!=='default').map(v=>({value:v,name:v})):[]);
+  const levels=options.map(o=>o.value);
+  const status=levels.length?'supported':(raw.status==='unconfigurable'?'unconfigurable':'unknown');
+  return {
+    status,
+    configurable:levels.length>0,
+    default_value:typeof raw.default_value==='string'&&raw.default_value?raw.default_value:null,
+    options,
+    levels,
+  };
+}
+function agyThoughtSummary(catalogThought){
+  if(catalogThought.status==='supported'&&catalogThought.levels.length){
+    const list=catalogThought.options.map(o=>agyThoughtValueLabel(o.value,o.name)).join('、');
+    const def=catalogThought.default_value?`；目录探测时的档位：${agyThoughtValueLabel(catalogThought.default_value)}`:'';
+    return `支持 ${catalogThought.levels.length} 档（${list}）${def}`;
+  }
+  if(catalogThought.status==='unconfigurable')return '当前目录返回：不可配置思考强度（仅原生默认）';
+  return '支持档位未知（请刷新原生模型目录，当前仅可选原生默认）';
+}
+function agyModelSavedThought(model){
+  const value=model?.thought_level??model?.antigravity_thought?.requested??'default';
+  return (typeof value==='string'&&value)?value:'default';
+}
+function agyTaskThoughtDisplay(task){
+  const receipt=task?.antigravity_thought_receipt||task?.antigravity?.thought_level||null;
+  const rawReq=task?.antigravity_thought_level??receipt?.requested??null;
+  const requestedText=(rawReq===null||rawReq===undefined||rawReq===''||rawReq==='legacy_unset')
+    ?'原生默认（历史任务未记录）'
+    :rawReq==='default'?'原生默认':agyThoughtValueLabel(rawReq);
+  let receiptText='未返回（历史任务或尚未回执）';
+  if(receipt&&typeof receipt==='object'){
+    if(receipt.applied){
+      const suffix=(rawReq&&rawReq!=='default'&&rawReq!=='legacy_unset')
+        ?(receipt.verified?' · 已核实':' · 未匹配请求')
+        :(receipt.source==='acp_config_options'||receipt.source==='acp_status'?' · ACP 观测':'');
+      receiptText=agyThoughtValueLabel(receipt.applied)+suffix;
+    }else if(receipt.source==='pending'){
+      receiptText='等待 ACP 回执';
+    }else if(receipt.source==='legacy_unrecorded'){
+      receiptText='未记录（历史任务）';
+    }else{
+      receiptText='未返回（ACP 未提供回执）';
+    }
+  }
+  return {requestedText,receiptText};
+}
+function renderAntigravityTaskNote(task){
+  if(task?.engine!=='antigravity')return '';
+  const {requestedText,receiptText}=agyTaskThoughtDisplay(task);
+  const sessionId=task.antigravity_session_id||task.antigravity?.session_id||'会话待确认';
+  const cleanup=task.antigravity?.cleanup||'待核实';
+  return `<p class="session-note" data-antigravity-thought-note>Antigravity 原生会话 · 请求思考强度：<strong>${escapeText(requestedText)}</strong> · ACP 实际回执：<strong>${escapeText(receiptText)}</strong> · 清理状态：${escapeText(cleanup)} · ${escapeText(sessionId)}</p>`;
+}
+
+function codexVerificationInfo(model){
+  const v=model?.account_verification;
+  if(v?.verified===true&&v?.state==='verified')return {verified:true,label:v.label||'账户已验证',note:v.note||'已由真实 Codex 任务完成终态核实。',verifiedAt:v.verified_at||''};
+  return {verified:false,label:v?.label||'账户未验证',note:v?.note||'仅按用户输入登记；本地 CLI 登录与预检不证明当前 ChatGPT 账户可调用此模型。',verifiedAt:''};
+}
+function endpointAutoCandidates(endpoint){
+  if(Array.isArray(endpoint?.auto_candidates))return endpoint.auto_candidates;
+  const enabled=(endpoint?.models||[]).filter(m=>m.enabled);
+  if(Array.isArray(endpoint?.auto_models))return enabled.filter(m=>endpoint.auto_models.includes(m.id));
+  if(endpoint?.current_model)return enabled.filter(m=>m.id===endpoint.current_model);
+  return enabled;
+}
+function endpointDisplayLabel(model){
+  if(!model)return '';
+  return (model.name||'').replace(/^(?:WorkBuddy|ZCode|Codex|Antigravity)\s*·\s*/,'')||model.model||model.id;
+}
 
 function endpointModelAction(model,action,label){
   return `<button type="button" class="text-button" data-model-action="${action}" data-id="${escapeText(model.id)}">${label}</button>`;
@@ -84,17 +174,73 @@ function renderNativeSettings(endpoint,model){
     ${model?.id&&model.id!==state.default_model?endpointModelAction(model,'default','设为手动默认'):''}`;
 }
 
+function renderMultiNativeModelRows(endpoint,catalogIds=null,catalogMap=null){
+  const group=endpoint.models||[],disabled=endpointSaving||endpoint.readable===false;
+  const autoIds=new Set(endpointAutoCandidates(endpoint).map(m=>m.id));
+  if(!group.length)return `<p class="field-hint">${endpoint.id==='codex'?'尚未登记 Codex 模型；请在上方输入明确模型 ID（如 Sol、Astra、gpt-5.4）登记。':'尚未登记 Antigravity 模型；请先点击“读取原生模型”，再从真实目录登记一个或多个型号。'}</p>`;
+  return `<div class="endpoint-models" data-multi-native-list="${endpoint.id}">${group.map(m=>{
+    const isCurrent=endpoint.current_model===m.id,isAuto=autoIds.has(m.id);
+    const ver=endpoint.id==='codex'?codexVerificationInfo(m):null;
+    const missingCatalog=catalogIds&&catalogIds.size>0&&!catalogIds.has(m.model);
+    const isAgy=endpoint.id==='antigravity';
+    const catThought=isAgy?agyCatalogThought(catalogMap?.get(m.model)||null):null;
+    const savedThought=isAgy?agyModelSavedThought(m):null;
+    const unconfirmedSaved=Boolean(isAgy&&savedThought!=='default'&&!catThought.levels.includes(savedThought));
+    const thoughtSelect=isAgy?`<label class="subtle">思考强度<select data-antigravity-model-thought="${escapeText(m.id)}" aria-label="模型 ${escapeText(m.name)} 思考强度" ${disabled||(!catThought.configurable&&savedThought==='default')?'disabled':''}><option value="default" ${savedThought==='default'?'selected':''}>原生默认${catThought.default_value?`（观测：${escapeText(agyThoughtValueLabel(catThought.default_value))}）`:''}</option>${unconfirmedSaved?`<option value="${escapeText(savedThought)}" selected>${escapeText(agyThoughtValueLabel(savedThought))}（已保存 · 目录未确认）</option>`:''}${catThought.options.map(opt=>`<option value="${escapeText(opt.value)}" ${savedThought===opt.value?'selected':''}>${escapeText(agyThoughtValueLabel(opt.value,opt.name))}</option>`).join('')}</select></label>`:'';
+    const statusParts=[
+      ver?`<span title="${escapeText(ver.note)}">${badge(ver.verified?'online':'unknown',ver.label)}</span>`:'',
+      isAgy?badge(unconfirmedSaved?'unknown':'queued','思考：'+agyThoughtValueLabel(savedThought)):'',
+      isCurrent?badge('completed','当前模型'):'',
+      isAuto?badge('queued','自动候选'):'',
+      m.id===state.default_model?'<span class="default-badge">手动默认</span>':'',
+      m.enabled?'':badge('cancelled','已停用'),
+    ].filter(Boolean).join('');
+    return `<div class="endpoint-model-row" data-registered-model="${escapeText(m.id)}"><div><strong>${escapeText(m.name)}</strong> <code>${escapeText(m.model)}</code><div>${statusParts}</div>${ver?`<span class="subtle">${escapeText(ver.verified&&ver.verifiedAt?'已核实 · '+clock(ver.verifiedAt):'未验证账户可用性 · 首次真实任务完成后更新')}</span>`:''}${isAgy?`<span class="subtle" data-model-thought-support="${escapeText(m.id)}">${escapeText(agyThoughtSummary(catThought))}</span>`:''}${missingCatalog?'<span class="subtle">未在最新目录中出现（保留已登记项，不会自动删除）</span>':''}</div><div class="endpoint-model-actions">${thoughtSelect}<label class="subtle"><input type="checkbox" data-endpoint-auto-model="${endpoint.id}" data-model-id="${escapeText(m.id)}" ${isAuto?'checked':''} ${disabled||!m.enabled?'disabled':''}>参与自动候选</label>${!isCurrent&&m.enabled?`<button type="button" class="text-button" data-endpoint-set-current="${endpoint.id}" data-model-id="${escapeText(m.id)}" ${disabled?'disabled':''}>设为当前模型</button>`:''}<button type="button" class="text-button" data-native-toggle-enabled="${endpoint.id}" data-model-id="${escapeText(m.id)}" data-model-code="${escapeText(m.model)}" data-next-enabled="${m.enabled?'false':'true'}" ${disabled?'disabled':''}>${m.enabled?'停用':'启用'}</button>${m.id!==state.default_model&&m.enabled?endpointModelAction(m,'default','设为手动默认'):''}${endpointModelAction(m,'delete','移除模型')}</div></div>`;
+  }).join('')}</div>`;
+}
+
+function renderCodexSettings(endpoint){
+  const disabled=endpointSaving||endpoint.readable===false;
+  const hasCurrent=Boolean(endpoint.current_model&&(endpoint.models||[]).some(m=>m.id===endpoint.current_model&&m.enabled));
+  return `<form data-codex-selection>
+    <label>登记 Codex 模型 ID<input name="native_model" value="${escapeText(codexModelDraft)}" maxlength="70" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="例如：Sol、Astra、gpt-5.4" required ${disabled?'disabled':''}></label>
+    <label>显示名称 <span class="optional">可选</span><input name="model_name" value="${escapeText(codexNameDraft)}" maxlength="100" placeholder="留空默认 Codex · 模型ID" ${disabled?'disabled':''}></label>
+    <div class="checkboxes"><label><input type="checkbox" name="auto_candidate" checked ${disabled?'disabled':''}>加入自动候选</label><label><input type="checkbox" name="set_current" ${hasCurrent?'':'checked'} ${disabled?'disabled':''}>同时设为卡片当前模型</label></div>
+    <div class="endpoint-settings-actions"><button type="submit" class="button secondary" ${disabled?'disabled':''}>登记模型</button></div>
+    </form>
+    <p class="field-hint">可同时保存多个明确输入的 Codex 模型（如 Sol、Astra、gpt-5.4），供同一时期分别手动派发和参与自动候选，无需每次切换卡片当前模型。新登记模型默认标为“账户未验证”：本地 CLI 登录与预检不证明当前 ChatGPT 账户可用该模型，仅在真实任务成功返回完成终态后更新为“账户已验证”。账号共享额度见执行端卡片，逐任务费用未知。</p>
+    ${endpoint.selection_error?`<p class="form-error">${escapeText(endpoint.selection_error)}</p>`:''}
+    ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
+    ${renderMultiNativeModelRows(endpoint)}
+    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}`;
+}
+
 function renderAntigravitySettings(endpoint){
   const models=endpoint.runtime?.models||[];
-  const selected=antigravityModelDraft??endpoint.model?.model??'';
+  const registeredByCode=new Map((endpoint.models||[]).map(m=>[m.model,m]));
+  const registeredCodes=new Set(registeredByCode.keys());
+  const catalogMap=new Map(models.map(m=>[m.modelId,m]));
+  const catalogIds=new Set(catalogMap.keys());
+  const preferred=models.find(m=>!registeredCodes.has(m.modelId))?.modelId??endpoint.model?.model??models[0]?.modelId??'';
+  const selected=(antigravityModelDraft&&catalogIds.has(antigravityModelDraft))?antigravityModelDraft:preferred;
+  const selectedThought=agyCatalogThought(catalogMap.get(selected)||null);
+  const existingSaved=registeredByCode.has(selected)?agyModelSavedThought(registeredByCode.get(selected)):'default';
+  const candidateThought=antigravityThoughtDraft??existingSaved;
+  const selectedThoughtValue=(candidateThought==='default'||selectedThought.levels.includes(candidateThought))?candidateThought:'default';
   const disabled=endpointSaving||endpoint.readable===false;
-  const options=models.map(({modelId,name})=>`<option value="${escapeText(modelId)}" ${modelId===selected?'selected':''}>${escapeText(name)} · ${escapeText(modelId)}</option>`).join('');
+  const hasCurrent=Boolean(endpoint.current_model&&(endpoint.models||[]).some(m=>m.id===endpoint.current_model&&m.enabled));
+  const options=models.map(({modelId,name})=>`<option value="${escapeText(modelId)}" ${modelId===selected?'selected':''}>${escapeText(name)} · ${escapeText(modelId)}${registeredCodes.has(modelId)?'（已登记）':''}</option>`).join('');
   return `<form data-native-selection="antigravity">
-    <label>Antigravity 原生模型<select name="native_model" data-antigravity-model required ${disabled||!models.length?'disabled':''}>${options||'<option value="">请先读取原生模型</option>'}</select></label>
-    <div class="endpoint-settings-actions"><button type="button" class="button secondary" data-native-refresh="antigravity" ${disabled?'disabled':''}>读取原生模型</button><button type="submit" class="button secondary" ${disabled||!models.length?'disabled':''}>保存模型选择</button></div>
-    </form><p class="field-hint">使用 Google 登录账户。读取目录只创建空会话。只读任务读取指定文件，编辑任务在独立 Git 工作区运行。逐任务费用未知。</p>
-    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}
-    ${endpoint.model?.id&&endpoint.model.id!==state.default_model?endpointModelAction(endpoint.model,'default','设为手动默认'):''}`;
+    <label>从真实目录登记 Antigravity 原生模型<select name="native_model" data-antigravity-model required ${disabled||!models.length?'disabled':''}>${options||'<option value="">请先读取原生模型</option>'}</select></label>
+    <label>思考强度（按模型保存）<select name="thought_level" data-antigravity-thought ${disabled||!models.length||!selectedThought.configurable?'disabled':''}><option value="default" ${selectedThoughtValue==='default'?'selected':''}>原生默认${selectedThought.default_value?`（空会话观测：${escapeText(agyThoughtValueLabel(selectedThought.default_value))}）`:''}</option>${selectedThought.options.map(opt=>`<option value="${escapeText(opt.value)}" ${selectedThoughtValue===opt.value?'selected':''}>${escapeText(agyThoughtValueLabel(opt.value,opt.name))}</option>`).join('')}</select></label>
+    <p class="field-hint" data-antigravity-thought-support>${escapeText(models.length?agyThoughtSummary(selectedThought):'请先读取原生模型目录，以查看各模型真实返回的思考强度档位。')}</p>
+    <div class="checkboxes"><label><input type="checkbox" name="auto_candidate" checked ${disabled||!models.length?'disabled':''}>加入自动候选</label><label><input type="checkbox" name="set_current" ${hasCurrent?'':'checked'} ${disabled||!models.length?'disabled':''}>同时设为卡片当前模型</label></div>
+    <div class="endpoint-settings-actions"><button type="button" class="button secondary" data-native-refresh="antigravity" ${disabled?'disabled':''}>${models.length?'刷新原生模型目录':'读取原生模型'}</button><button type="submit" class="button secondary" ${disabled||!models.length?'disabled':''}>登记所选模型</button></div>
+    </form><p class="field-hint">型号与思考强度档位均来自本机 Antigravity CLI 隔离空会话真实目录，不按型号硬编码。每模型可单独保存档位或选择“原生默认”，仅影响该模型的新任务，已排队任务保持原快照；发送前会核实显式档位并在任务详情分别展示请求档位与 ACP 实际回执。只读任务读取指定文件，编辑任务在独立 Git 工作区运行，逐任务费用未知。</p>
+    ${endpoint.selection_error?`<p class="form-error">${escapeText(endpoint.selection_error)}</p>`:''}
+    ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
+    ${renderMultiNativeModelRows(endpoint,catalogIds,catalogMap)}
+    ${endpoint.message?`<p class="field-hint">${escapeText(endpoint.message)}</p>`:''}`;
 }
 
 function renderAntigravityWallet(){
@@ -133,16 +279,30 @@ function renderEndpointCards(){
     if(endpoint.selection_error)status=badge('failed','模型选择需修正');
     const diagnostic=endpoint.diagnostic;
     if(diagnostic?.schema===1)status=badge(diagnostic.code==='endpoint_disabled'?'cancelled':diagnostic.precheck_passed&&diagnostic.code!=='auto_connect_pending'?'online':'unknown',diagnostic.label||'就绪状态待核对');
-    const name=native?(model?.name?.replace(/^(?:WorkBuddy|ZCode|Codex|Antigravity)\s*·\s*/,'')||'尚未选择原生模型'):model?.name||(group.length?'按任务选择':'尚未配置模型');
-
-    const modelCode=model?.model||`${group.length} 个已配置模型`;
+    const isMultiNative=multiModelNative.includes(endpoint.id);
+    const autoList=endpointAutoCandidates(endpoint);
+    const name=native?(endpointDisplayLabel(model)||(isMultiNative&&group.length?'未指定当前模型':'尚未选择原生模型')):model?.name||(group.length?'按任务选择':'尚未配置模型');
+    const modelCode=model?.model?`${model.model}${endpoint.id==='codex'?' · '+codexVerificationInfo(model).label:endpoint.id==='antigravity'?' · 思考：'+agyThoughtValueLabel(agyModelSavedThought(model)):''}`:`${group.length} 个已配置模型`;
+    const autoIdentitySummary=autoList.length
+      ?autoList.map(m=>{
+        const label=endpointDisplayLabel(m);
+        const ident=label&&label!==m.model?`${label} (${m.model})`:m.model;
+        if(endpoint.id==='codex')return `${ident}·${codexVerificationInfo(m).verified?'已验证':'未验证'}`;
+        if(endpoint.id==='antigravity'){const tl=agyModelSavedThought(m);return tl!=='default'?`${ident}·${agyThoughtValueLabel(tl)}`:ident;}
+        return ident;
+      }).join('、')
+      :(group.length?'未勾选（仅手动派发）':'尚未登记模型');
+    const autoTitle=autoList.map(m=>`${m.name} [${m.model}]${endpoint.id==='codex'?' · '+codexVerificationInfo(m).label:''}`).join('；');
     const wallet=renderEndpointWallet(endpoint);
     return `<article class="endpoint-card ${model?.billing?'billing-model':''} ${endpoint.enabled?'':'endpoint-disabled'}" data-endpoint-id="${endpoint.id}">
       <div class="endpoint-head"><div class="endpoint-mark" aria-hidden="true">${({pi:'Pi',dsh:'DSH',workbuddy:'WB',zcode:'ZC',codex:'CX',antigravity:'AG'})[endpoint.id]}</div><div><h3>${escapeText(endpoint.name)}</h3><span class="subtle">${endpoint.id==='antigravity'?providerNames.antigravity:native?'登录账户模型 / 原生额度':'API / 本地模型'}</span></div></div>
 
       <div class="endpoint-enable-row"><span class="subtle">${escapeText(runtime.version||'版本未确认')}${runtime.access_mode?' · '+(runtime.access_mode==='full'?'完全访问':'项目范围'):''}</span><button type="button" role="switch" aria-checked="${endpoint.enabled}" aria-label="启用${escapeText(endpoint.name)}" class="endpoint-toggle" data-endpoint-toggle="${endpoint.id}" ${endpointSaving||!data.readable?'disabled':''}><span class="endpoint-switch" aria-hidden="true"></span>${endpoint.enabled?'已启用':'已禁用'}</button></div>
-      <div class="endpoint-current"><span class="label">${native?'指定原生模型':'当前模型 · 自动路由'}</span><strong>${escapeText(name)}</strong><div class="model-code">${escapeText(modelCode)}</div></div>
+      <div class="endpoint-current"><span class="label">${isMultiNative?'当前模型':native?'指定原生模型':'当前模型 · 自动路由'}</span><strong>${escapeText(name)}</strong><div class="model-code">${escapeText(modelCode)}</div>${isMultiNative?`<div class="subtle" data-endpoint-auto-summary="${endpoint.id}" title="${escapeText(autoTitle||autoIdentitySummary)}">自动候选（${autoList.length}/${group.length}）：${escapeText(autoIdentitySummary)}</div>`:''}</div>
       ${wallet}<div class="endpoint-status">${status}<button type="button" class="text-button" data-endpoint-diagnose="${endpoint.id}" aria-haspopup="dialog">查看诊断</button></div>
+      ${diagnostic?.connectivity?.blocked?`<p class="subtle">连接状态：${escapeText(diagnostic.connectivity.label||'近期连接测试失败')}</p>`:''}
+      ${diagnostic?.concurrency?.currently_blocked?`<p class="subtle">并发占用：${diagnostic.concurrency.blocking_count||0} 项</p>`:''}
+      ${endpoint.auto_selection_error?`<p class="form-error">${escapeText(endpoint.auto_selection_error)}</p>`:''}
       ${jobs.length?`<p class="field-hint">${jobs.length} 个本项目活动任务 · 当前诊断不改变任务状态</p>`:''}
       <button type="button" class="button secondary endpoint-expand" data-endpoint-expand="${endpoint.id}" aria-haspopup="dialog" aria-controls="endpoint-dialog" aria-expanded="${activeEndpoint===endpoint.id}">参数设置<span aria-hidden="true">↗</span></button>
       </article>`;
@@ -153,12 +313,8 @@ function renderEndpointCards(){
 function endpointConnections(endpoint){
   const data=state.execution_endpoints;
   if(endpoint.id==='zcode')return renderZcodeSettings(endpoint,endpoint.model);
-  if(endpoint.id==='codex')return `<form data-codex-selection>
-    <label>Codex 模型 ID<input name="native_model" value="${escapeText(endpoint.model?.model||'')}"
-      maxlength="70" pattern="[a-z0-9][a-z0-9._-]*" required ${endpointSaving||!data.readable?'disabled':''}></label>
-    <p class="field-hint">填写本机 ChatGPT 账号可用的 Codex 模型 ID。账号共享额度见执行端卡片，逐任务费用未知。</p>
-    <button type="submit" class="button secondary" ${endpointSaving||!data.readable?'disabled':''}>保存模型</button></form>`;
-    if(endpoint.id==='antigravity')return renderAntigravitySettings(endpoint);
+  if(endpoint.id==='codex')return renderCodexSettings(endpoint);
+  if(endpoint.id==='antigravity')return renderAntigravitySettings(endpoint);
   const native=endpoint.id==='workbuddy',model=endpoint.model,group=endpoint.models||[];
   return `        ${native?renderNativeSettings(endpoint,model):`${renderNativeAccess(endpoint)}
         <label>自动路由使用模型<select data-endpoint-model="${endpoint.id}" ${endpointSaving||!data.readable?'disabled':''}><option value="">按任务选择（保留原有路由）</option>${endpoint.current_model&&!group.some(m=>m.id===endpoint.current_model)?`<option selected value="${escapeText(endpoint.current_model)}">已保存模型不可用，请重新选择</option>`:''}${group.map(m=>`<option value="${escapeText(m.id)}" ${endpoint.current_model===m.id?'selected':''} ${m.enabled?'':'disabled'}>${escapeText(m.name)}${m.enabled?'':'（已停用）'}</option>`).join('')}</select></label>
@@ -168,20 +324,101 @@ function endpointConnections(endpoint){
         <div class="endpoint-settings-actions"><button type="button" class="text-button" data-endpoint-add="${endpoint.id}">＋ 添加模型</button><button type="button" class="text-button" data-endpoint-parameters="${endpoint.id}">运行参数</button></div>`}
 `;
 }
-function renderEndpointDialog(){
+function connectivityTone(conn){
+  const st=conn?.state;
+  if(['observed_ok','local_channel_observed'].includes(st))return 'online';
+  if(['failed_fresh','channel_unavailable'].includes(st))return 'failed';
+  if(['failed_stale','reachability_failed','partial_failed_fresh','auto_connect_pending',
+      'observed_task_fault_fresh','observed_task_fault_stale','observed_task_fault_unknown_age',
+      'partial_observed'].includes(st))return 'queued';
+  return 'unknown';
+}
+function renderConnectivitySection(conn,title='已观察连接状态'){
+  if(!conn||typeof conn!=='object')return '';
+  const tone=connectivityTone(conn);
+  const label=conn.label||'连接状态未知';
+  const detail=conn.detail||conn.reason||'';
+  const checkedAt=conn.checked_at?`上次检查：${clock(conn.checked_at)}`:'';
+  const ageText=typeof conn.age_seconds==='number'&&Number.isFinite(conn.age_seconds)?`（约 ${Math.max(0,Math.round(conn.age_seconds))} 秒前）`:'';
+  const fault=conn.recent_task_fault;
+  const faultText=fault?`近期任务记录：${fault.task_id||'历史任务'} · ${fault.label||fault.reason||'连接故障'}${fault.fresh===true?'（新鲜期内，仅提示未熔断）':fault.stale?'（已过新鲜期）':'（时间未知，仅提示）'}`:'';
+  const models=Array.isArray(conn.models)?conn.models:[];
+  const modelsMarkup=models.length?`<ul class="rp-candidate-list">${models.map(item=>{
+    const ver=item.account_verification?codexVerificationInfo({account_verification:item.account_verification}):null;
+    return `<li class="rp-candidate"><div class="rp-candidate-head">${badge(connectivityTone(item),item.label||'连接状态未知')}<strong>${escapeText(item.model_name||item.model_id)}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${ver?badge(ver.verified?'online':'unknown',ver.label):''}${item.enabled===false?badge('cancelled','已停用'):''}</div>${item.reason?`<p class="rp-candidate-reason">${escapeText(item.reason)}</p>`:''}</li>`;
+  }).join('')}</ul>`:'';
+  return `<div class="rp-section rp-connectivity">
+    <div class="rp-section-title"><span>${escapeText(title)}</span>${badge(tone,label)}${checkedAt?`<span class="subtle">${escapeText(checkedAt+ageText)}</span>`:''}</div>
+    ${detail?`<p class="rp-candidate-reason">${escapeText(detail)}</p>`:''}
+    ${faultText?`<p class="rp-note">${escapeText(faultText)}</p>`:''}
+    ${modelsMarkup}
+    ${conn.note?`<p class="rp-note">${escapeText(conn.note)}</p>`:''}
+  </div>`;
+}
+function renderConcurrencySection(conc,title='共享资源与并行容量'){
+  if(!conc||typeof conc!=='object')return '';
+  const cap=Number.isFinite(conc.capacity)?conc.capacity:1;
+  const active=Number.isFinite(conc.active_reservations)?conc.active_reservations:0;
+  const stateTone=conc.state==='registry_unreadable'?'failed':conc.currently_blocked?'queued':cap===1?'unknown':'online';
+  const stateLabel=conc.state==='registry_unreadable'?'资源注册表异常':conc.currently_blocked?'需排队等待':cap===1?'默认串行（上限 1）':'当前容量可用';
+  const scope=conc.shared_resource||conc.resource_scope||null;
+  const blockingCount=Number.isInteger(conc.blocking_count)?conc.blocking_count:0;
+  const reasons=Array.isArray(conc.serial_reasons)?conc.serial_reasons:[];
+  const blocking=Array.isArray(conc.blocking_reasons)?conc.blocking_reasons:[];
+  const semantic=conc.parallel_semantic||null;
+  return `<div class="rp-section rp-concurrency">
+    <div class="rp-section-title"><span>${escapeText(title)}</span>${badge(stateTone,stateLabel)}<span class="subtle">全局容量 ${active} / ${cap}</span></div>
+    ${semantic?.summary?`<p class="rp-access-summary">${escapeText(semantic.summary)}</p>`:''}
+    <div class="rp-access-meta">${scope?.label?`<span>共享资源：${escapeText(scope.label)}</span>`:''}${semantic?.project_mode?`<span>项目占用：${semantic.workspace_isolated?'隔离 Git 工作区（可并行）':semantic.project_mode==='shared'?'共享项目（只读 / 隔离）':'独占项目锁（同项目串行）'}</span>`:''}${blockingCount?`<span>冲突任务数：${blockingCount}</span>`:''}</div>
+    ${blocking.length?`<ul class="endpoint-diagnostic-issues">${blocking.map(r=>`<li><strong>${escapeText(r.label)}</strong>：${escapeText(r.detail||'')}</li>`).join('')}</ul>`:''}
+    ${reasons.length?`<ul class="endpoint-diagnostic-issues">${reasons.map(r=>`<li><strong>${escapeText(r.label)}</strong>：${escapeText(r.detail||'')}</li>`).join('')}</ul>`:''}
+    ${conc.note?`<p class="rp-note">${escapeText(conc.note)}</p>`:''}
+  </div>`;
+}
+function renderAlternativesSection(alternatives,note=''){
+  const list=Array.isArray(alternatives)?alternatives:[];
+  if(!list.length&&!note)return '';
+  const itemsMarkup=list.length?`<ul class="rp-candidate-list">${list.map(item=>{
+    const itemVer=item.provider==='codex'?codexVerificationInfo({account_verification:item.account_verification}):null;
+    const conn=item.connectivity;
+    const conc=item.concurrency;
+    const costText=item.estimated_cost_cny===null||item.estimated_cost_cny===undefined?'原生额度 · 费用未知':`预计 ${money(item.estimated_cost_cny)}`;
+    const resourceTag=conc?.currently_blocked?badge('queued','当前需排队'):item.shares_primary_resource?badge('unknown','同账号/同后端互斥'):badge('online','独立端点');
+    return `<li class="rp-candidate is-eligible">
+      <div class="rp-candidate-head">${badge('queued','只读备选')}<strong>${escapeText(item.model_name||item.model_id)}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}${conn?badge(connectivityTone(conn),conn.label||'连接状态未知'):''}${resourceTag}<span class="rp-candidate-agent">${escapeText(item.agent_label||item.engine||'未解析')}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}<span class="rp-candidate-access">${escapeText(costText)}</span></div>
+      <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
+    </li>`;
+  }).join('')}</ul>`:'';
+  return `<div class="rp-section rp-alternatives">
+    <div class="rp-section-title"><span>可用备选（只读 · 不自动切换）</span><span class="subtle">${list.length} 个</span></div>
+    ${itemsMarkup}
+    ${note?`<p class="rp-note">${escapeText(note)}</p>`:''}
+  </div>`;
+}
+
+function renderEndpointDialog(force=false){
   if(!activeEndpoint)return;
   const row=state.execution_endpoints?.rows.find(e=>e.id===activeEndpoint);
   if(!row)return;
   $('endpoint-dialog-title').textContent=row.name+' · 参数设置';
   $('endpoint-preset-scope').textContent='统一应用于 '+row.name+' 执行端下的所有模型，包括后续添加或切换的模型。';
-  setMarkup($('endpoint-connections'),endpointConnections(row));
+  const connections=$('endpoint-connections');
+  const nextKey=JSON.stringify({row,default_model:state.default_model,saving:endpointSaving});
+  const editingInput=Boolean(connections&&document.activeElement&&connections.contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName||''));
+  if(force||!editingInput||nextKey!==lastEndpointConnectionsKey){
+    lastEndpointConnectionsKey=nextKey;
+    setMarkup(connections,endpointConnections(row));
+  }
   const d=row.diagnostic,proof=d?.schema===1;
   setMarkup($('endpoint-diagnostics'),proof?`<p class="field-hint">只读本地预检 · 不调用模型，不自动修复设置</p><h3>${escapeText(d.label)}</h3><p>${escapeText(d.detail)}</p>
     ${(d.issues||[]).length?`<ul class="endpoint-diagnostic-issues">${d.issues.map(i=>`<li><strong>${escapeText(i.label)}</strong><p>${escapeText(i.detail)}</p><p><b>处理建议：</b>${escapeText(i.next_step)}</p></li>`).join('')}</ul>`:`<p><b>下一步：</b>${escapeText(d.next_step)}</p>`}
+    ${renderConnectivitySection(d.connectivity,'已观察连接状态')}
+    ${renderConcurrencySection(d.concurrency,'共享资源与并行容量')}
     <p class="field-hint">${escapeText(d.note)}</p>`:'<h3>诊断信息暂不可用</h3><p>当前后台未提供结构化诊断；请核对配套后台版本与工具连接。这里不会发送模型测试请求。</p>');
 }
 function openEndpointDialog(id){
   activeEndpoint=id;
+  lastEndpointConnectionsKey='';
   const row=state.execution_endpoints.rows.find(e=>e.id===id);if(!row)return;
   const values=row.preset||{};
   $('endpoint-tasks').value=(values.preferred_tasks||[]).join('、');
@@ -190,7 +427,7 @@ function openEndpointDialog(id){
   $('endpoint-complexity').value=values.max_task_complexity||'simple';
   $('endpoint-preset-state').textContent=row.preset?'当前使用执行端统一预设。':'尚未保存统一预设，当前沿用各模型的原预设；保存后统一应用下列值。';
   $('endpoint-preset-error').textContent='';
-  setEndpointTab('preset');renderEndpointDialog();
+  setEndpointTab('preset');renderEndpointDialog(true);
   if(!$('endpoint-dialog').open)showDialogModal($('endpoint-dialog'));
   syncEndpointSelection();
 }
@@ -206,25 +443,61 @@ function setEndpointTab(tab){
 
 async function saveEndpoint(id,patch){
   if(endpointSaving)return;
-  endpointSaving=true;renderModels();
-  if(id==='antigravity')renderEndpointDialog();
+  endpointSaving=true;lastEndpointConnectionsKey='';renderModels();
+  if(activeEndpoint===id||id==='antigravity')renderEndpointDialog(true);
   // /api/workflow already exists in resident MCP proxies. Keep its envelope
   // strictly separate from workflow values so loaded Codex panels work too.
-  try{await api('/api/workflow',{endpoint_settings:{id,values:patch}});if(patch.native_setup){if(id==='zcode')zcodeSetupDraft=null;else nativeSetupDraft=null;}if(patch.native_selection){zcodeModelDraft=null;zcodeReasoningDraft=null;}if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity')antigravityModelDraft=null;else nativeModelDraft=null;}toast(patch.refresh_native_usage?'原生额度已刷新；未调用模型生成':patch.connect_native?'原生通道已连接；未调用模型生成':patch.refresh_native_models?'原生模型列表已更新；未调用模型生成':'执行端设置已保存，现有运行任务继续；排队任务启动前检查开关');}
+  try{
+    await api('/api/workflow',{endpoint_settings:{id,values:patch}});
+    if(patch.native_setup){if(id==='zcode')zcodeSetupDraft=null;else nativeSetupDraft=null;}
+    if(patch.native_selection){zcodeModelDraft=null;zcodeReasoningDraft=null;}
+    if(patch.native_model){if(id==='zcode')zcodeModelDraft=null;else if(id==='antigravity'){antigravityModelDraft=null;antigravityThoughtDraft=null;}else if(id==='codex'){codexModelDraft='';codexNameDraft='';}else nativeModelDraft=null;}
+    if(patch.register_native_model){if(id==='codex'){codexModelDraft='';codexNameDraft='';}else if(id==='antigravity'){antigravityModelDraft=null;antigravityThoughtDraft=null;}}
+    if(patch.model_thought_level){antigravityThoughtDraft=null;}
+    toast(patch.refresh_native_usage?'原生额度已刷新；未调用模型生成':patch.connect_native?'原生通道已连接；未调用模型生成':patch.refresh_native_models?'原生模型列表已更新；未调用模型生成':patch.model_thought_level?'Antigravity 模型思考强度已保存；仅影响该模型的新任务，已排队任务保留原快照':patch.register_native_model?'原生模型已登记；已有任务保持原模型快照':patch.auto_models!==undefined?'自动候选模型已更新；手动派发与已有任务不受影响':'执行端设置已保存，现有运行任务继续；排队任务启动前检查开关');
+  }
   catch(error){toast(error.message,true);}
-  finally{endpointSaving=false;await refresh();if(id==='antigravity')renderEndpointDialog();}
+  finally{endpointSaving=false;lastEndpointConnectionsKey='';await refresh();if(activeEndpoint===id||id==='antigravity')renderEndpointDialog(true);}
+}
+
+async function toggleNativeModelEnabled(endpointId,modelId,modelCode,nextEnabled){
+  if(endpointSaving)return;
+  endpointSaving=true;lastEndpointConnectionsKey='';renderModels();renderEndpointDialog(true);
+  try{
+    await api(`/api/models/${encodeURIComponent(modelId)}/save`,{provider:endpointId,model:modelCode,enabled:nextEnabled});
+    toast(nextEnabled?'模型已启用':'模型已停用；已有历史记录保留');
+  }catch(error){toast(error.message,true);}
+  finally{endpointSaving=false;lastEndpointConnectionsKey='';await refresh();renderEndpointDialog(true);}
 }
 
 function setupEndpointCards(){
   for(const target of [$('models'),$('endpoint-connections')]){
-  target.addEventListener('input',event=>{const form=event.target.closest('[data-native-setup]');if(form)nativeSetupDraft={home:form.elements.home.value,profile:form.elements.profile.value};});
-  target.addEventListener('input',event=>{const form=event.target.closest('[data-zcode-setup]');if(form)zcodeSetupDraft={home:form.elements.home.value,port:form.elements.port.value,auto_connect:form.elements.auto_connect.checked};if(event.target.hasAttribute('data-zcode-model')){zcodeModelDraft=event.target.value;zcodeReasoningDraft=null;renderEndpointDialog();}if(event.target.hasAttribute('data-zcode-reasoning'))zcodeReasoningDraft=event.target.value;});
+  target.addEventListener('input',event=>{
+    const form=event.target.closest('[data-native-setup]');
+    if(form)nativeSetupDraft={home:form.elements.home.value,profile:form.elements.profile.value};
+    const codexForm=event.target.closest('[data-codex-selection]');
+    if(codexForm){
+      codexModelDraft=codexForm.elements.native_model?.value||'';
+      codexNameDraft=codexForm.elements.model_name?.value||'';
+    }
+  });
+  target.addEventListener('input',event=>{const form=event.target.closest('[data-zcode-setup]');if(form)zcodeSetupDraft={home:form.elements.home.value,port:form.elements.port.value,auto_connect:form.elements.auto_connect.checked};if(event.target.hasAttribute('data-zcode-model')){zcodeModelDraft=event.target.value;zcodeReasoningDraft=null;renderEndpointDialog(true);}if(event.target.hasAttribute('data-zcode-reasoning'))zcodeReasoningDraft=event.target.value;});
   target.addEventListener('submit',event=>{
     if(!event.target.matches('[data-codex-selection]'))return;
     event.preventDefault();
-    saveEndpoint('codex',{native_model:event.target.elements.native_model.value.trim()});
+    const form=event.target;
+    const model=form.elements.native_model.value.trim();
+    if(!form.elements?.auto_candidate){
+      saveEndpoint('codex',{native_model:model});
+      return;
+    }
+    const payload={model,auto_candidate:Boolean(form.elements.auto_candidate.checked)};
+    const name=form.elements.model_name?.value.trim();
+    if(name)payload.name=name;
+    if(form.elements.set_current)payload.set_current=Boolean(form.elements.set_current.checked);
+    saveEndpoint('codex',{register_native_model:payload});
   });
-    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();saveEndpoint(form.dataset.nativeSelection||'workbuddy',{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
+    target.addEventListener('submit',event=>{const form=event.target;if(form.matches('[data-zcode-selection]')){event.preventDefault();saveEndpoint('zcode',form.elements.reasoning.value?{native_selection:{model:form.elements.native_model.value,reasoning:form.elements.reasoning.value}}:{native_model:form.elements.native_model.value});return;}if(form.matches('[data-zcode-setup]')){event.preventDefault();saveEndpoint('zcode',{native_setup:{home:form.elements.home.value.trim(),port:Number(form.elements.port.value),auto_connect:form.elements.auto_connect.checked}});return;}if(form.matches('[data-native-selection]')){event.preventDefault();const endpointId=form.dataset.nativeSelection||'workbuddy';if(endpointId==='antigravity'&&form.elements?.auto_candidate){const payload={model:form.elements.native_model.value,auto_candidate:Boolean(form.elements.auto_candidate.checked)};if(form.elements.set_current)payload.set_current=Boolean(form.elements.set_current.checked);if(form.elements.thought_level)payload.thought_level=form.elements.thought_level.value||'default';saveEndpoint('antigravity',{register_native_model:payload});return;}saveEndpoint(endpointId,{native_model:form.elements.native_model.value});return;}if(!form.matches('[data-native-setup]'))return;event.preventDefault();saveEndpoint('workbuddy',{native_setup:{home:form.elements.home.value.trim(),profile:form.elements.profile.value.trim()}});});
   target.addEventListener('click',event=>{
     const button=event.target.closest('button');if(!button)return;
     if(button.hasAttribute('data-codex-usage'))refreshCodexUsage();
@@ -232,13 +505,29 @@ function setupEndpointCards(){
     if(button.hasAttribute('data-zcode-refresh'))saveEndpoint('zcode',{refresh_native_models:true});
     if(button.hasAttribute('data-zcode-connect'))saveEndpoint('zcode',{connect_native:true});
     if(button.hasAttribute('data-native-refresh'))saveEndpoint(button.dataset.nativeRefresh||'workbuddy',{refresh_native_models:true});
+    if(button.dataset.endpointSetCurrent&&button.dataset.modelId)saveEndpoint(button.dataset.endpointSetCurrent,{current_model:button.dataset.modelId});
+    if(button.dataset.nativeToggleEnabled&&button.dataset.modelId)toggleNativeModelEnabled(button.dataset.nativeToggleEnabled,button.dataset.modelId,button.dataset.modelCode||'',button.dataset.nextEnabled==='true');
     if(button.dataset.endpointToggle){const row=state.execution_endpoints?.rows.find(e=>e.id===button.dataset.endpointToggle);if(row)saveEndpoint(row.id,{enabled:!row.enabled});}
     if(button.dataset.endpointExpand)openEndpointDialog(button.dataset.endpointExpand);
     if(button.dataset.endpointDiagnose){openEndpointDialog(button.dataset.endpointDiagnose);setEndpointTab('diagnostics');}
     if(button.dataset.endpointAdd)openModel(null,button.dataset.endpointAdd);
     if(button.dataset.endpointParameters){const id=button.dataset.endpointParameters,row=state.execution_endpoints.rows.find(e=>e.id===id);$('agent-settings-open').onclick();$('agent-settings-agent').value=id;$('agent-settings-model').value=row?.model?.id||row?.models?.[0]?.id||'';renderAgentSettings();}
   });
-  target.addEventListener('change',event=>{if(event.target.hasAttribute('data-native-access')){saveEndpoint(event.target.dataset.accessEndpoint,{access_mode:event.target.value});return;}if(event.target.hasAttribute('data-native-model'))nativeModelDraft=event.target.value;if(event.target.hasAttribute('data-antigravity-model'))antigravityModelDraft=event.target.value;if(event.target.dataset.endpointModel)saveEndpoint(event.target.dataset.endpointModel,{current_model:event.target.value||null});});
+  target.addEventListener('change',event=>{
+    if(event.target.hasAttribute('data-native-access')){saveEndpoint(event.target.dataset.accessEndpoint,{access_mode:event.target.value});return;}
+    if(event.target.hasAttribute('data-native-model'))nativeModelDraft=event.target.value;
+    if(event.target.hasAttribute('data-antigravity-model')){antigravityModelDraft=event.target.value;antigravityThoughtDraft=null;renderEndpointDialog(true);return;}
+    if(event.target.hasAttribute('data-antigravity-thought')){antigravityThoughtDraft=event.target.value;return;}
+    if(event.target.dataset.antigravityModelThought){saveEndpoint('antigravity',{model_thought_level:{model_id:event.target.dataset.antigravityModelThought,thought_level:event.target.value||'default'}});return;}
+    if(event.target.dataset.endpointAutoModel&&event.target.dataset.modelId){
+      const endpointId=event.target.dataset.endpointAutoModel,modelId=event.target.dataset.modelId;
+      const row=state.execution_endpoints?.rows.find(e=>e.id===endpointId);if(!row)return;
+      const currentIds=endpointAutoCandidates(row).map(m=>m.id);
+      const next=event.target.checked?[...new Set([...currentIds,modelId])]:currentIds.filter(id=>id!==modelId);
+      saveEndpoint(endpointId,{auto_models:next});return;
+    }
+    if(event.target.dataset.endpointModel)saveEndpoint(event.target.dataset.endpointModel,{current_model:event.target.value||null});
+  });
 }
 }
 
@@ -324,6 +613,7 @@ if(!window.modelDeskHost&&!viewQuery.has('project')&&!viewQuery.has('view')){
 }
 let projectView=window.modelDeskInitialView|| (viewQuery.get('project')?{mode:'project',project:viewQuery.get('project')}:viewQuery.get('view')==='all'?{mode:'all',project:null}:rememberedPanelView||{mode:'unbound',project:null});
 let viewEpoch=0;
+const fixedAppProject=window.modelDeskAppContext?.view?.project;
 const approvedPlanUI=window.ModelDeskApprovedPlan?.create({api,getView:()=>({...projectView}),toast});
 const projectMapUI=window.ModelDeskProjectMap?.create({api,getView:()=>({...projectView}),getTasks:()=>state.tasks||[],toast});
 if($('project-map-open'))$('project-map-open').onclick=()=>projectMapUI?projectMapUI.open():toast('项目地图资源尚未加载，请刷新工作台。',true);
@@ -428,6 +718,7 @@ function closeProjectMenu(){
 function toggleProjectMenu(){const menu=$('project-view-menu');if(!menu)return;if(menu.hidden)openProjectMenu();else closeProjectMenu();}
 // The catalog aggregates every known project, so cache it briefly instead of re-reading on every menu open.
 async function loadProjectCatalog(force=false){
+  if(fixedAppProject)return;
   if(!force&&projectCatalogAt&&Date.now()-projectCatalogAt<30000)return;
   try{const catalog=await api('/api/projects');mergeKnownProjects(catalog);projectCatalogAt=Date.now();}
   catch(error){if(!error.stale)mergeKnownProjects(null);}
@@ -435,7 +726,7 @@ async function loadProjectCatalog(force=false){
 }
 // Explicit choice only: never derives a project from the service cwd or another panel's last project.
 async function switchToProject(project){
-  if(!project)return;
+  if(!project||fixedAppProject)return;
   closeProjectMenu();
   if(projectView.mode==='project'&&sameProjectPath(projectView.project,project))return;
   try{
@@ -554,7 +845,8 @@ function renderProjectView(){
     path.textContent=projectView.project;
     row.hidden=!projectPathPinned;
     sw.textContent='切换项目';
-    status.textContent=`当前项目：${projectView.project}`;
+    sw.hidden=!!fixedAppProject;
+    status.textContent=`当前项目：${projectView.project}${window.modelDeskAppContext?.readOnly?' · 只读':''}`;
   }else{
     name.textContent=projectView.mode==='all'?'全部项目（显式视图）':'尚未选择项目';
     name.title=projectView.mode==='all'?'由 URL 或宿主显式指定的全部项目视图；日常按单个项目使用':'尚未选择项目：点击“选择项目”，不会使用服务安装目录或其它页面的记录';
@@ -646,8 +938,13 @@ async function api(path, body, view=projectView) {
     const credential=await refreshBrowserSession(rejectedToken);checkView();
     response=await send(credential);data=await response.json();checkView();
   }
-  if (!response.ok) throw new Error(window.modelDeskHost&&sessionRejected(response,data)?
-    '插件连接认证尚未恢复，请重新打开模型工作台。':data.error||`请求失败：${response.status}`);
+  if (!response.ok) {
+    const error = new Error(window.modelDeskHost&&sessionRejected(response,data)?
+      '插件连接认证尚未恢复，请重新打开模型工作台。':data.error||`请求失败：${response.status}`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 function toast(message, error=false) {
@@ -1063,6 +1360,11 @@ function renderObservability(taskId){
   const scope=obs.file_scope||{};
   const scopeFiles=((scope.mode==='readonly_context'?scope.readonly_files:scope.files)||[]).map(escapeText).join('、')||'未记录';
   const scopeText=scope.mode==='readonly_context'?`只读上下文：${scopeFiles} · 只读权限由 kind/engine 沙箱保证，不是可修改文件`:scope.mode==='deliverables'?`预期交付：${scopeFiles} · 可在授权范围内创建必要辅助文件`:scope.mode==='modifiable'?`明确文件范围：${scopeFiles}`:'未记录文件范围';
+  const agyObs=obs.antigravity_thought;
+  const agyObsRow=agyObs?(()=>{
+    const {requestedText,receiptText}=agyTaskThoughtDisplay({antigravity_thought_level:agyObs.requested,antigravity_thought_receipt:agyObs});
+    return `<div><span class="label">Antigravity 思考强度</span><span class="value">任务请求：${escapeText(requestedText)} · ACP 实际回执：${escapeText(receiptText)}</span></div>`;
+  })():'';
   return `<div class="obs-grid">
     <div><span class="label">已结算费用</span><span class="value">${settled} · ${numberText(cost.settled_calls)} 次</span></div>
     <div><span class="label">未知 / 未结算</span><span class="value">待核对 ${numberText(cost.unknown_calls)} 次 · 未结算预留（审计）${unsettled}${costUnknownNote?` · ${escapeText(costUnknownNote)}`:''}</span></div>
@@ -1071,6 +1373,7 @@ function renderObservability(taskId){
     <div><span class="label">失败分类</span><span class="value">${escapeText(failure.label||'unknown')} · ${failure.counts_as_model_quality?'计入模型质量':'不计入模型质量'}（来源 ${escapeText(failure.source||'未取得')}）</span></div>
     <div><span class="label">预测区间样本</span><span class="value">${interval} · 预测费用 ${prediction}</span></div>
     <div><span class="label">单请求输出目标</span><span class="value">${single}</span></div>
+    ${agyObsRow}
     <div><span class="label">任务文件范围</span><span class="value">${scopeText}</span></div>
     <div><span class="label">工具字节 / 外置</span><span class="value">before ${numberText(context.bytes_before)} → after ${numberText(context.bytes_after)} · 外置 ${numberText(context.offloaded_count)} 个 / ${numberText(context.offloaded_bytes)} 字节 · 预览 ${numberText(context.preview_bytes)}</span></div>
     <div><span class="label">父子账单边界</span><span class="value">per-child ${escapeText(boundary.children?.per_child||'unavailable')} · ${childAggregate}</span></div>
@@ -1348,8 +1651,9 @@ function renderDetail() {
     ${task.review?`<section class="route-note" aria-label="独立验收"><strong>${escapeText(task.review.label)}</strong><small>自动整改 ${task.review.rework_count??'—'} / ${task.review.max_auto_rework??1} 次</small>${task.review.problems?`<p>退回原因：${escapeText(task.review.problems)}</p>`:''}${task.review.blocked_reason?`<p>受阻原因：${escapeText(task.review.blocked_reason)}</p>`:''}${task.review.error?`<p>${escapeText(task.review.error)}</p>`:''}${task.review.reviewer_notes?`<p>${escapeText(task.review.reviewer_notes)}</p>`:''}${task.review.criteria?.length?`<ul>${task.review.criteria.map(c=>`<li>${escapeText(c.text)} · ${escapeText({pass:'通过',fail:'未通过',unknown:'待检查'}[c.status]||c.status)}</li>`).join('')}</ul>`:''}</section>`:!active?'<p class="session-note">尚未记录独立验收结论；执行状态不代表质量验收。</p>':''}
     ${task.kind==='edit'&&task.changed_files?.length?`<div><span class="label">${task.execution_result?.artifacts?.attribution==='task_commit'?'任务提交中的文件变更':'观察到的文件变化（未证明由执行器写入）'}</span><div class="chips">${task.changed_files.map(f=>`<span class="chip">${escapeText(f)}</span>`).join('')}</div></div>`:''}
     ${task.kind==='chat'&&task.files?.length?`<div><span class="label">只读上下文文件</span><div class="chips">${task.files.map(f=>`<span class="chip">${escapeText(f)}</span>`).join('')}</div><p class="field-hint">这些文件用于代码索引与交接文件范围；只读权限由 kind/engine 沙箱保证，不是可修改文件。</p></div>`:''}
-    ${task.route?`<div class="route-note"><strong>${task.route.mode==='auto'?'自动路由':'手动指定'}</strong> · ${escapeText(task.route.reason)}<small>${task.route.requirements?.assessment?escapeText(task.route.requirements.assessment)+' · ':''}${(['workbuddy','codex'].includes(task.engine))?'原生底层请求次数未返回':`${task.model_calls||0} 次模型请求`} · ${taskCostText(task)}${task.route.budget_cny?' / '+money(task.route.budget_cny):''}${task.budget_error?' · '+escapeText(task.budget_error):''}</small></div>`:''}
+    ${task.route?`<div class="route-note"><strong>${task.route.mode==='auto'?'自动路由':'手动指定'}</strong> · ${escapeText(task.route.reason)}<small>${task.route.requirements?.assessment?escapeText(task.route.requirements.assessment)+' · ':''}${(['workbuddy','codex','antigravity'].includes(task.engine))?'原生底层请求次数未返回':`${task.model_calls||0} 次模型请求`} · ${taskCostText(task)}${task.route.budget_cny?' / '+money(task.route.budget_cny):''}${task.budget_error?' · '+escapeText(task.budget_error):''}</small></div>`:''}
     ${task.engine==='workbuddy'?`<p class="session-note">WorkBuddy 原生会话 · ${task.workbuddy_tool_mode==='native-development-v1'?(task.workbuddy_access_mode==='full'?'完全访问 · 原生开发工具':'项目范围 · 原生开发工具'):'限定文件工具'} · 清理状态：${escapeText(task.workbuddy?.cleanup||'待核实')} · ${escapeText(task.workbuddy_session_id||'会话待确认')}</p>`:''}
+    ${renderAntigravityTaskNote(task)}
     ${task.engine==='pi'?`<p class="session-note">Pi Agent ${escapeText(task.executor_version||'')} · 记录目录保护：${task.record_protection?'已验证':'待验证'}</p>`:''}
     ${task.engine==='dsh'?`<p class="session-note">Agent：${escapeText(presetNames[task.agent_preset]||task.agent_preset||'历史配置')} · ${task.preset_verified?'实际绑定已验证':task.agent_preset?'等待执行验证':'预设未记录'} · <span title="${escapeText(thinking.note)}">思考等级：${escapeText(thinking.label)}</span> · 权限：${escapeText({'danger-full-access':'完全权限','workspace-write':'项目内写入','read-only':'只读'}[task.sandbox_mode]||'历史任务未记录')}</p>`:''}
     ${(task.pi_session_id||task.dsh_session_id||task.zcode_session_id||task.codex_session_id)?`<p class="session-note">${task.session_policy==='fresh_with_handoff'?'带交接的新会话':task.parent_task_id?'已续接原会话':'独立会话'} · ${escapeText(task.pi_session_id||task.dsh_session_id||task.zcode_session_id||task.codex_session_id)}</p>`:''}
@@ -1498,8 +1802,8 @@ function renderThinkingNote(){
 }
 function taskAgentHint(){
   const nativeModel=state.models.find(m=>m.id===$('task-model').value);
-  if($('task-route').value!=='auto'&&nativeModel?.provider==='codex')return `使用 Codex 登录账户 ${nativeModel.model}，每个任务独立运行。工作台记录执行结果，主脑独立验收。`;
-    if($('task-route').value!=='auto'&&nativeModel?.provider==='antigravity')return '使用 Antigravity 登录账户。编辑需要隔离 Git 工作区，可运行文件工具。原生额度用量未返回，费用未知。';
+  if($('task-route').value!=='auto'&&nativeModel?.provider==='codex'){const ver=codexVerificationInfo(nativeModel);return `使用 Codex 登录账户 ${nativeModel.model}（${ver.label}），每个任务独立运行。工作台记录执行结果，主脑独立验收。`;}
+  if($('task-route').value!=='auto'&&nativeModel?.provider==='antigravity')return `使用 Antigravity 登录账户 ${nativeModel.name}（${nativeModel.model} · 思考强度：${agyThoughtValueLabel(agyModelSavedThought(nativeModel))}）。编辑需要隔离 Git 工作区，可运行文件工具。原生额度用量未返回，费用未知。`;
   if($('task-route').value!=='auto'&&nativeModel?.provider==='zcode')return `使用 ZCode 登录账户 ${nativeModel.model}；原生文件、搜索与终端自测，主脑独立验收。套餐额度可只读刷新；支持带交接的新会话续接，子代理及原会话直接复用未开放。`;
   if($('task-route').value!=='auto'&&nativeModel?.provider==='workbuddy')return `使用 WorkBuddy 登录账户 ${nativeModel.model}；原生开发工具与终端自测，主脑独立验收。子代理/续接未开放，积分与实际请求数未知。`;
   const control=$('task-engine'),selected=control.value,automatic=$('task-route').value==='auto';
@@ -1538,21 +1842,259 @@ function taskFields(){
   $('task-project').required=true;$('task-files').required=editing&&($('task-write-scope')?.value==='declared_files'||control.value==='aider');
   updateTaskAgentHint();
 }
+const TASK_TEMPLATES={
+  investigate:{
+    id:'investigate',label:'只读调查',kind:'chat',category:'analysis',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:1,write_scope:null,
+    title:'只读调查',
+    prompt:'请只读调查以下问题，不得修改任何项目文件：\n1. 调查目标与范围：\n2. 需要核对的代码位置、调用链路或配置依据：\n3. 期望输出：给出明确结论、相关文件路径与行号依据，以及未确认事项。',
+  },
+  code_edit:{
+    id:'code_edit',label:'代码修改',kind:'edit',category:'code_small',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:3,write_scope:'',
+    title:'代码修改',
+    prompt:'请完成以下改动并保持无关行为不变：\n1. 修改目标：\n2. 必须保留的现有行为与权限边界：\n3. 自测与验收条件：报告实际修改文件与离线检查结果（独立验收由主脑/人工完成）。',
+  },
+  testing:{
+    id:'testing',label:'测试',kind:'edit',category:'tests',complexity:'simple',
+    input_tokens:8192,output_tokens:4096,expected_calls:3,write_scope:'',
+    title:'补充与运行测试',
+    prompt:'请补充或运行以下离线测试，不得调用真实模型或修改无关功能：\n1. 需要覆盖的正常调用与失败分支：\n2. 隔离与约束：仅使用临时目录和 mock，不写入工作台记录或自行 Git 提交。\n3. 期望输出：列出测试文件、离线检查命令与通过/失败详情。',
+  },
+};
+const AGENT_SOURCE_TEXT={explicit:'本次显式指定',model:'模型默认',global:'全局默认',parent:'沿用原任务',invalid:'配置无效'};
+let taskTemplateState={active:null,appliedTitle:'',appliedPrompt:'',dirtyTitle:false,dirtyPrompt:false,dirtyFiles:false,userPinnedReadOnly:false,dirtyWriteScope:false,dirtyCategory:false,dirtyComplexity:false,dirtyCalls:false};
+
+function resetTaskTemplateState(parent=null){
+  taskTemplateState={
+    active:null,
+    appliedTitle:parent?($('task-title')?.value||''):'',
+    appliedPrompt:'',
+    dirtyTitle:!!parent,
+    dirtyPrompt:false,
+    dirtyFiles:!!(parent&&(parent.files||[]).length),
+    userPinnedReadOnly:!!(parent&&(parent.kind||'chat')==='chat'),
+    dirtyWriteScope:!!parent,
+    dirtyCategory:false,
+    dirtyComplexity:false,
+    dirtyCalls:false,
+  };
+  const status=$('task-template-status');
+  if(status){
+    status.textContent=parent
+      ?`当前为续接原任务（已锁定 ${parent.kind==='chat'?'只读咨询 / 分析':'修改项目文件'}、原模型、执行 Agent、文件清单与权限）。任务模板适用于新任务。`
+      :'套用模板后仍可任意调整下方字段；你改过的提示词、文件清单、权限与续接条件不会被静默覆盖或放宽。';
+  }
+  renderTaskTemplateControls();
+}
+
+function renderTaskTemplateControls(){
+  const container=$('task-templates');
+  if(!container)return;
+  container.querySelectorAll('[data-task-template]').forEach(button=>{
+    const id=button.dataset.taskTemplate;
+    const lockedOut=!!continuingTask;
+    button.disabled=lockedOut;
+    button.setAttribute('aria-pressed',taskTemplateState.active===id?'true':'false');
+    button.classList.toggle('active',taskTemplateState.active===id);
+    if(lockedOut)button.title='任务模板用于新任务，续接保留原任务设置';
+    else button.removeAttribute('title');
+  });
+}
+
+function setRoutePreviewIdle(message='预览只用于判断，不调用模型、不派发；实际发送前会再次检查。'){
+  const box=$('route-preview');
+  if(!box)return;
+  box.dataset.state='idle';
+  box.innerHTML=`<p class="field-hint route-preview-idle">${escapeText(message)}</p>`;
+}
+
+function markRoutePreviewStale(message='任务条件已变化，请重新点击“预览选择 · 不调用模型”核对最新路由与权限。'){
+  const box=$('route-preview');
+  if(!box||box.dataset.state==='idle')return;
+  setRoutePreviewIdle(message);
+}
+
+function applyTaskTemplate(templateId){
+  const tpl=TASK_TEMPLATES[templateId];
+  if(!tpl||continuingTask)return;
+  const preserved=[];
+  const currentKind=$('task-kind').value;
+  let effectiveKind=currentKind;
+  if(tpl.kind==='edit'&&currentKind==='chat'&&taskTemplateState.userPinnedReadOnly){
+    preserved.push('你已手动选择的只读类型（chat），未自动放宽为修改文件（edit）');
+  }else{
+    $('task-kind').value=tpl.kind;
+    effectiveKind=tpl.kind;
+  }
+  const writeScopeEl=$('task-write-scope');
+  if(writeScopeEl){
+    if(writeScopeEl.value==='declared_files'){
+      preserved.push('你已设置的文件约束（仅允许修改指定文件），未放宽');
+    }else if(taskTemplateState.dirtyWriteScope){
+      preserved.push('你已修改的权限设置');
+    }
+  }
+  if(Boolean($('task-files')?.value.trim())||taskTemplateState.dirtyFiles){
+    preserved.push('已填写的文件清单');
+  }
+  const promptEl=$('task-prompt');
+  const currentPrompt=promptEl.value;
+  const promptModified=Boolean(currentPrompt.trim())&&(taskTemplateState.dirtyPrompt||currentPrompt!==taskTemplateState.appliedPrompt);
+  if(promptModified){
+    preserved.push('你修改过的提示词');
+  }else{
+    promptEl.value=tpl.prompt;
+    taskTemplateState.appliedPrompt=tpl.prompt;
+    taskTemplateState.dirtyPrompt=false;
+  }
+  const titleEl=$('task-title');
+  const currentTitle=titleEl.value;
+  const titleModified=Boolean(currentTitle.trim())&&(taskTemplateState.dirtyTitle||currentTitle!==taskTemplateState.appliedTitle);
+  if(!titleModified){
+    titleEl.value=tpl.title;
+    taskTemplateState.appliedTitle=tpl.title;
+    taskTemplateState.dirtyTitle=false;
+  }
+  if(effectiveKind===tpl.kind){
+    if(!taskTemplateState.dirtyCategory)$('task-category').value=tpl.category;
+    if(!taskTemplateState.dirtyComplexity)$('task-complexity').value=tpl.complexity;
+    if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=tpl.expected_calls;
+  }else if(effectiveKind==='chat'){
+    if(!taskTemplateState.dirtyCategory)$('task-category').value='analysis';
+    if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=1;
+  }
+  if(!$('task-project').value&&projectView.mode==='project'){
+    $('task-project').value=projectView.project;
+  }
+  taskTemplateState.active=tpl.id;
+  taskFields();
+  updateTaskOutputHint();
+  markRoutePreviewStale('已套用模板，请重新点击“预览选择 · 不调用模型”核对最新候选与权限。');
+  renderTaskTemplateControls();
+  const status=$('task-template-status');
+  if(status){
+    status.textContent=preserved.length
+      ?`已套用「${tpl.label}」模板（可继续调整）；已保留${preserved.join('、')}，未覆盖或放宽。`
+      :`已套用「${tpl.label}」模板；下方提示词、文件清单、权限与路由参数均可继续调整。`;
+  }
+}
+
+function renderRoutePreview(route, isError=false, fallbackError=''){
+  const box=$('route-preview');
+  if(!box)return;
+  const data=route&&typeof route==='object'?route:null;
+  const selected=Boolean(!isError&&data&&(data.selected!==false&&data.ok!==false&&data.model_id));
+  box.dataset.state=selected?'ok':'error';
+  const mode=data?.mode||$('task-route')?.value||'manual';
+  const binding=data?.binding||null;
+  const modeLabel=binding?.source==='continuation'?'续接原任务 · 保持原绑定':binding?.source==='rework'?'整改任务 · 保持原绑定':mode==='manual'||binding?.manual?'手动指定 · 保持原绑定':'自动路由';
+  const matchedModel=data?.model_id?state.models.find(m=>m.id===data.model_id):null;
+  const resolved=data?.resolved||(selected?{
+    model_id:data.model_id,
+    model_name:data.model_name||matchedModel?.name||data.model_id,
+    model:data.model||matchedModel?.model||'',
+    provider:data.provider||matchedModel?.provider||'',
+    engine:data.engine,
+    agent_label:data.agent_label||engineNames[data.engine]||data.engine||'',
+    agent_source:data.agent_source,
+    agent_source_label:AGENT_SOURCE_TEXT[data.agent_source]||data.agent_source||'',
+  }:null);
+  const headline=selected
+    ?(data.reason||'已选中候选模型')
+    :(data?.no_candidate_reason||data?.reason||fallbackError||'没有可用候选模型');
+
+  let resolvedMarkup='';
+  if(selected&&resolved){
+    const providerText=resolved.provider?(providerNames[resolved.provider]||resolved.provider):'';
+    const resolvedVer=resolved.provider==='codex'?codexVerificationInfo({account_verification:resolved.account_verification||matchedModel?.account_verification}):null;
+    const resolvedAgyThought=resolved.provider==='antigravity'?(resolved.antigravity_thought_level||agyModelSavedThought(matchedModel)):null;
+    const costText=data.estimated_cost_cny===null||data.estimated_cost_cny===undefined
+      ?'原生账户额度 · 费用未知'
+      :`预计 ${money(data.estimated_cost_cny)}`;
+    resolvedMarkup=`<div class="rp-grid">
+      <div class="rp-fact"><span class="label">实际解析模型</span><strong>${escapeText(resolved.model_name||resolved.model_id)}</strong>${resolved.model?`<code>${escapeText(resolved.model)}</code>`:''}${resolvedVer?badge(resolvedVer.verified?'online':'unknown',resolvedVer.label):''}${resolvedAgyThought?badge('queued','思考：'+agyThoughtValueLabel(resolvedAgyThought)):''}${providerText?`<small>${escapeText(providerText)}</small>`:''}</div>
+      <div class="rp-fact"><span class="label">实际执行 Agent</span><strong>${escapeText(resolved.agent_label||resolved.engine||'未解析')}</strong>${resolved.agent_source_label?`<small>${escapeText(resolved.agent_source_label)}</small>`:''}</div>
+      <div class="rp-fact"><span class="label">范围与预测</span><strong>${escapeText(data.model_scope?.label||scopeLabel())}</strong><small>${escapeText(costText)}</small></div>
+      ${binding?.note?`<div class="rp-fact"><span class="label">绑定语义</span><strong>${binding.preserved?'保持原绑定':'自动选择'}</strong><small>${escapeText(binding.note)}</small></div>`:''}
+    </div>`;
+  }else if(binding?.manual||data?.model_scope?.label){
+    const boundModel=binding?.model_id?state.models.find(m=>m.id===binding.model_id):null;
+    const boundName=boundModel?.name||binding?.model_id||'';
+    resolvedMarkup=`<div class="rp-grid">
+      ${binding?.manual?`<div class="rp-fact"><span class="label">原绑定保持</span><strong>${escapeText(boundName||'未指定模型')}${binding.engine?` · ${escapeText(engineNames[binding.engine]||binding.engine)}`:''}</strong><small>${escapeText(binding.note||'手动指定不会自动替换其他模型或执行 Agent')}</small></div>`:''}
+      ${data?.model_scope?.label?`<div class="rp-fact"><span class="label">执行模型范围</span><strong>${escapeText(data.model_scope.label)}</strong><small>${escapeText(data.model_scope.note||'')}</small></div>`:''}
+    </div>`;
+  }
+
+  const access=data?.task_access||null;
+  const accessMarkup=access?`<div class="rp-section rp-access">
+    <div class="rp-section-title"><span>任务访问权限</span>${access.inherited?'<span class="badge queued">沿用原任务快照</span>':''}</div>
+    <p class="rp-access-summary">${escapeText(access.summary||'')}</p>
+    <div class="rp-access-meta"><span>类型：${escapeText(access.kind_label||access.kind||'—')}</span><span>写入范围：${escapeText(access.write_scope_label||access.write_scope||'—')}</span><span>有效权限：${escapeText(access.effective_access_label||access.effective_access||'—')}${access.access_mode_source_label?`（${escapeText(access.access_mode_source_label)}）`:''}</span>${access.sandbox_mode?`<span>保护/沙箱：<code>${escapeText(access.sandbox_mode)}</code></span>`:''}</div>
+    ${access.note?`<p class="rp-note">${escapeText(access.note)}</p>`:''}
+  </div>`:'';
+
+  const connectivityMarkup=renderConnectivitySection(data?.connectivity,'已观察连接状态');
+  const concurrencyMarkup=renderConcurrencySection(data?.concurrency,'共享资源与并行容量');
+  const alternativesMarkup=renderAlternativesSection(data?.alternatives,data?.alternatives_note||'');
+
+  const warnings=Array.isArray(data?.warnings)?data.warnings.filter(Boolean):[];
+  const warningsMarkup=warnings.length?`<div class="rp-section rp-warnings"><div class="rp-section-title"><span>注意事项</span></div><ul>${warnings.map(item=>`<li>${escapeText(item)}</li>`).join('')}</ul></div>`:'';
+
+  let candidateRows=Array.isArray(data?.candidates)?data.candidates:[];
+  if(!candidateRows.length&&Array.isArray(data?.excluded)&&data.excluded.length){
+    candidateRows=data.excluded.map(item=>({
+      model_id:item.model_id,model_name:item.model_name||item.model_id,model:'',
+      engine:null,agent_label:'未解析',agent_source_label:'',
+      eligible:false,selected:false,status:'excluded',status_label:'已排除',reason:item.reason||'',warnings:[],
+    }));
+  }
+  const candidatesMarkup=candidateRows.length?`<div class="rp-section rp-candidates">
+    <div class="rp-section-title"><span>相关候选评估（${candidateRows.length} 个）</span></div>
+    <ul class="rp-candidate-list">${candidateRows.map(item=>{
+      const stateClass=item.status==='selected'?'is-selected':item.status==='eligible'?'is-eligible':'is-excluded';
+      const badgeTone=item.status==='selected'?'online':item.status==='eligible'?'queued':'failed';
+      const badgeLabel=item.status_label||(item.selected?'已选中':item.eligible?'可选（未排第一）':'已排除');
+      const agentText=item.agent_label&&item.agent_label!=='未解析'
+        ?`${item.agent_label}${item.agent_source_label?`（${item.agent_source_label}）`:''}`
+        :'执行 Agent 未解析';
+      const itemModel=item.model_id?state.models.find(m=>m.id===item.model_id):null;
+      const itemVer=(item.provider||itemModel?.provider)==='codex'?codexVerificationInfo({account_verification:item.account_verification||itemModel?.account_verification}):null;
+      const itemConn=item.connectivity;
+      const itemScope=item.resource_scope;
+      return `<li class="rp-candidate ${stateClass}">
+        <div class="rp-candidate-head">${badge(badgeTone,badgeLabel)}<strong>${escapeText(item.model_name||item.model_id||'未知模型')}</strong>${item.model?`<code>${escapeText(item.model)}</code>`:''}${itemVer?badge(itemVer.verified?'online':'unknown',itemVer.label):''}${itemConn?badge(connectivityTone(itemConn),itemConn.label||'连接状态未知'):''}<span class="rp-candidate-agent">${escapeText(agentText)}</span>${item.access_mode_label&&item.access_mode_label!=='未解析'?`<span class="rp-candidate-access">权限：${escapeText(item.access_mode_label)}</span>`:''}${itemScope?.label?`<span class="rp-candidate-access">${escapeText(itemScope.label)}</span>`:''}</div>
+        <p class="rp-candidate-reason">${escapeText(item.reason||'')}</p>
+      </li>`;
+    }).join('')}</ul>
+  </div>`:(!selected?`<div class="rp-section rp-candidates"><p class="rp-note">当前没有可评估的相关候选；具体原因见上方选择结果。</p></div>`:'');
+
+  const footNote=data?.note||'仅本地只读预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用；实际派发前会再次校验。';
+  box.innerHTML=`<div class="rp-card ${selected?'is-ok':'is-error'}">
+    <div class="rp-head">${badge(selected?'online':'failed',selected?'已选中':'未选中 · 无可用候选')}<span class="rp-mode">${escapeText(modeLabel)}</span></div>
+    <p class="rp-reason">${escapeText(headline)}</p>
+    ${resolvedMarkup}${accessMarkup}${connectivityMarkup}${concurrencyMarkup}${alternativesMarkup}${warningsMarkup}${candidatesMarkup}
+    <p class="rp-foot">${escapeText(footNote)}</p>
+  </div>`;
+}
+
 function routeFields(){
   const automatic=$('task-route').value==='auto';$('task-model-field').hidden=automatic;$('task-model').required=!automatic;
   $('task-engine').disabled=!!continuingTask;
   if(automatic&&!['model_default',...agentIds()].includes($('task-engine').value))$('task-engine').value='model_default';
-  $('route-preview').textContent='预览只用于判断，实际发送前会再次检查。';taskFields();updateTaskOutputHint();
+  setRoutePreviewIdle();taskFields();updateTaskOutputHint();
 }
 function taskBody(){
+  const editing=$('task-kind').value==='edit';
   const body={model_id:$('task-model').value,route_mode:$('task-route').value,kind:$('task-kind').value,title:$('task-title').value.trim(),prompt:$('task-prompt').value,
-    project:$('task-project').value.trim(),files:$('task-files').value.split(/\r?\n/).map(f=>f.trim()).filter(Boolean),test_command:$('task-test').disabled?'':$('task-test').value,timeout:Number($('task-timeout').value),continue_task:continuingTask?.id,
+    project:$('task-project').value.trim(),files:$('task-files').value.split(/\r?\n/).map(f=>f.trim()).filter(Boolean),test_command:!editing||$('task-test').disabled?'':$('task-test').value,timeout:Number($('task-timeout').value),continue_task:continuingTask?.id,
     request_output_tokens:$('task-request-output').disabled||$('task-request-output').value===''?null:Number($('task-request-output').value),
     routing:{category:$('task-category').value,complexity:$('task-complexity').value,input_tokens:Number($('task-input-estimate').value),output_tokens:Number($('task-output-estimate').value),expected_calls:Number($('task-calls-estimate').value)}};
   // "使用模型默认" must omit the field so the backend resolves the final
   // model's preference; sending the current global value would be a fake
   // explicit override.  A continuation is pinned by the server to its parent.
-  const native=body.route_mode!=='auto'&&['workbuddy','zcode','codex'].includes(state.models.find(m=>m.id===body.model_id)?.provider);
+  const native=body.route_mode!=='auto'&&nativeAccounts.includes(state.models.find(m=>m.id===body.model_id)?.provider);
   if(native){body.request_output_tokens=null;}
   const engine=$('task-engine').value;
   const writeScope=$('task-write-scope')?.value;
@@ -1571,7 +2113,7 @@ function openTask(parent=null) {
   if(!inScope.length){toast(`执行模型范围「${scopeLabel()}」下没有已启用的模型；请在模型范围与预算中调整范围或启用相应模型。`,true);return;}
   continuingTask=parent;
   $('task-engine').innerHTML='<option value="model_default">使用模型默认（推荐）</option>'+Object.entries(registeredAgents()).map(([id,info])=>`<option value="${escapeText(id)}">${escapeText(info.name||id)} · ${id==='workbuddy'?'原生开发工具 / 新会话':'工具与会话'}</option>`).join('')+'<option value="direct">直接询问模型 · 简单咨询</option><option value="aider">Aider · 文件修改</option>';
-  $('task-form').reset();$('task-error').textContent='';$('task-model').innerHTML=enabled.map(m=>`<option value="${escapeText(m.id)}"${modelInScope(m)?'':' disabled'}>${escapeText(m.name)}${modelInScope(m)?'':'（范围外，不可选）'}</option>`).join('');$('task-model').value=parent?.model_id||(inScope.some(m=>m.id===state.default_model)?state.default_model:inScope[0].id);
+  $('task-form').reset();$('task-error').textContent='';$('task-model').innerHTML=enabled.map(m=>{const extra=m.provider==='codex'?` [${m.model} · ${codexVerificationInfo(m).label}]`:m.provider==='antigravity'&&m.model&&!String(m.name||'').includes(m.model)?` [${m.model}]`:'';return `<option value="${escapeText(m.id)}"${modelInScope(m)?'':' disabled'}>${escapeText(m.name)}${escapeText(extra)}${modelInScope(m)?'':'（范围外，不可选）'}</option>`;}).join('');$('task-model').value=parent?.model_id||(inScope.some(m=>m.id===state.default_model)?state.default_model:inScope[0].id);
   $('task-engine').value=parent?.engine||'model_default';$('task-kind').value=parent?.kind||'chat';$('task-project').value=parent?.project||(projectView.mode==='project'?projectView.project:'');$('task-files').value=(parent?.files||[]).join('\n');$('task-title').value=parent?'继续 · '+parent.title:'';
   $('task-route').querySelector('[value="auto"]').disabled=!state.workflow?.enabled;
   $('task-route').value=parent?'manual':state.workflow?.enabled?'auto':'manual';$('task-route').disabled=!!parent;
@@ -1586,10 +2128,25 @@ function openTask(parent=null) {
   }
   for(const id of ['task-model','task-kind','task-engine','task-project','task-files','task-request-output'])$(id).disabled=!!parent;
   $('task-session-hint').textContent=parent?.engine==='zcode'?'使用带交接的新 ZCode 会话，保留原模型、思考强度、项目、权限与文件范围；不直接复用原生旧会话。':parent?`继续同一 ${engineNames[parent.engine]||parent.engine} 会话，保留原任务 Agent/模型/项目；任务结束后可以继续追问。`:'默认按所选模型的默认 Agent 新建独立会话；任务结束后可以继续追问。';
+  resetTaskTemplateState(parent);
   routeFields();updateTaskOutputHint();showDialogModal($('task-dialog'));
 }
 $('add-model').onclick=()=>openModel();$('add-model-small').onclick=()=>openModel();$('new-task').onclick=()=>openTask();
-if($('task-write-scope'))$('task-write-scope').onchange=()=>taskFields();
+if($('task-write-scope'))$('task-write-scope').onchange=()=>{taskTemplateState.dirtyWriteScope=true;taskFields();markRoutePreviewStale();};
+if($('task-templates'))$('task-templates').addEventListener('click',event=>{
+  const button=event.target?.closest?.('[data-task-template]');
+  if(!button||button.disabled)return;
+  applyTaskTemplate(button.dataset.taskTemplate);
+});
+if($('task-prompt'))$('task-prompt').addEventListener('input',()=>{taskTemplateState.dirtyPrompt=$('task-prompt').value!==taskTemplateState.appliedPrompt;});
+if($('task-title'))$('task-title').addEventListener('input',()=>{taskTemplateState.dirtyTitle=$('task-title').value!==taskTemplateState.appliedTitle;});
+if($('task-files'))$('task-files').addEventListener('input',()=>{taskTemplateState.dirtyFiles=true;markRoutePreviewStale();});
+if($('task-category'))$('task-category').addEventListener('change',()=>{taskTemplateState.dirtyCategory=true;markRoutePreviewStale();});
+if($('task-complexity'))$('task-complexity').addEventListener('change',()=>{taskTemplateState.dirtyComplexity=true;markRoutePreviewStale();});
+if($('task-calls-estimate'))$('task-calls-estimate').addEventListener('input',()=>{taskTemplateState.dirtyCalls=true;markRoutePreviewStale();});
+for(const id of ['task-input-estimate','task-output-estimate','task-request-output','task-test','task-project']){
+  if($(id))$(id).addEventListener('input',()=>markRoutePreviewStale());
+}
 function renderAgentSettings(){
   const engine=$('agent-settings-agent').value,info=registeredAgents()[engine],schema=info?.configuration;
   const fields=schema?.model_fields||[],model=state.models.find(m=>m.id===$('agent-settings-model').value);
@@ -1681,7 +2238,7 @@ $('usage-refresh').onclick=async()=>{
   catch(error){toast(error.message,true);}
   finally{button.disabled=false;}
 };
-$('endpoint-dialog').addEventListener('close',()=>{activeEndpoint=null;nativeSetupDraft=null;nativeModelDraft=null;antigravityModelDraft=null;syncEndpointSelection();});
+$('endpoint-dialog').addEventListener('close',()=>{activeEndpoint=null;nativeSetupDraft=null;nativeModelDraft=null;antigravityModelDraft=null;antigravityThoughtDraft=null;codexModelDraft='';codexNameDraft='';lastEndpointConnectionsKey='';syncEndpointSelection();});
 document.querySelectorAll('[data-endpoint-tab]').forEach(button=>button.onclick=()=>setEndpointTab(button.dataset.endpointTab));
 $('endpoint-preset-form').onsubmit=async event=>{
   event.preventDefault();const id=activeEndpoint,button=event.submitter;if(!id)return;
@@ -1697,10 +2254,10 @@ $('endpoint-preset-form').onsubmit=async event=>{
 document.querySelectorAll('.close-dialog').forEach(button=>button.onclick=()=>{const dialog=button.closest('dialog');if(dialog)dialog.close();});
 setupEndpointCards();
 document.querySelectorAll('[data-filter]').forEach(button=>button.onclick=()=>{taskFilter=button.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('active',b===button));renderTasks();});
-$('task-kind').onchange=()=>{if(!$('task-project').value&&projectView.mode==='project')$('task-project').value=projectView.project;$('task-category').value=$('task-kind').value==='edit'?'code_small':'analysis';$('task-calls-estimate').value=$('task-kind').value==='edit'?3:1;taskFields();};
+$('task-kind').onchange=()=>{taskTemplateState.userPinnedReadOnly=$('task-kind').value==='chat';if(!$('task-project').value&&projectView.mode==='project')$('task-project').value=projectView.project;if(!taskTemplateState.dirtyCategory)$('task-category').value=$('task-kind').value==='edit'?'code_small':'analysis';if(!taskTemplateState.dirtyCalls)$('task-calls-estimate').value=$('task-kind').value==='edit'?3:1;taskFields();markRoutePreviewStale();};
 $('task-route').onchange=routeFields;
-$('preview-route').onclick=async()=>{const button=$('preview-route');button.disabled=true;try{const route=await api('/api/route-preview',taskBody());const model=state.models.find(m=>m.id===route.model_id);$('route-preview').textContent=`${model?.name||route.model_id}：${route.reason}${route.excluded?.length?'；其他模型：'+route.excluded.map(m=>m.model_name+' '+m.reason).join('；'):''}`;}catch(error){$('route-preview').textContent=error.message;}finally{button.disabled=false;}};
-$('task-engine').onchange=taskFields;
+$('preview-route').onclick=async()=>{const button=$('preview-route');button.disabled=true;try{const route=await api('/api/route-preview',taskBody());renderRoutePreview(route,false);}catch(error){renderRoutePreview(error?.data?.preview||null,true,error.message);}finally{button.disabled=false;}};
+$('task-engine').onchange=()=>{taskFields();markRoutePreviewStale();};
 $('model-enabled').onchange=()=>{if(!$('model-enabled').checked)$('model-default').checked=false;};
 $('model-provider').onchange=()=>{
   const provider=$('model-provider').value;
@@ -1769,7 +2326,7 @@ function workflowDirtyHint(){const hint=$('workflow-save-status');if(hint){const
 $('workflow-form').addEventListener('input',workflowDirtyHint);
 $('workflow-scope').onchange=()=>{$('workflow-scope-hint').textContent=scopeHintText($('workflow-scope').value);workflowDirtyHint();};
 $('workflow-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/api/workflow',{model_scope:$('workflow-scope').value,paid_allowed:$('workflow-paid').checked,enforce_paid_budget:$('workflow-enforce-budget').checked,enforce_model_call_limit:$('workflow-enforce-calls').checked,task_budget_cny:Number($('workflow-task-budget').value),daily_budget_cny:Number($('workflow-daily-budget').value),max_model_calls:Number($('workflow-max-calls').value),max_parallel_tasks:Number($('workflow-max-parallel').value)});$('workflow-dialog').close();toast('执行模型范围与预算限制已保存；执行中的任务不受影响，排队任务在启动前按新范围检查');await refresh();}catch(error){$('workflow-form-error').textContent=error.message;}finally{button.disabled=false;}};
-$('task-model').onchange=()=>{updateTaskOutputHint();updateTaskAgentHint();};
+$('task-model').onchange=()=>{updateTaskOutputHint();updateTaskAgentHint();markRoutePreviewStale();};
 $('new-goal').onclick=()=>{if(projectView.mode==='unbound'){toast('请先选择项目目录',true);return;}$('goal-form').reset();$('goal-project').value=projectView.mode==='project'?projectView.project:'';$('goal-error').textContent='';showDialogModal($('goal-dialog'),$('new-goal'));};
 $('goal-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('goal-error').textContent='';try{await api('/api/goals',{title:$('goal-title').value.trim(),objective:$('goal-objective').value.trim(),project:$('goal-project').value.trim()});$('goal-dialog').close();toast('目标已创建');await refresh();}catch(error){$('goal-error').textContent=error.message;}finally{button.disabled=false;}};
 $('stage-form').onsubmit=async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;$('stage-error').textContent='';try{

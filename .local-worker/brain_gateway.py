@@ -58,6 +58,14 @@ class AuthError(BrokerError):
     """The private connection capability is missing/unknown; reconnect explicitly."""
 
 
+class RoutePreviewRefused(BrokerError):
+    """Read-only route preview refusal carrying structured failure details."""
+
+    def __init__(self, message, preview=None):
+        super().__init__(message)
+        self.preview = preview if isinstance(preview, dict) else {}
+
+
 def _now():
     import model_registry as registry
     return registry.now()
@@ -148,7 +156,7 @@ def handle(operation, payload, capability):
     import brain_requests
     try:
         result = handler(context, payload)
-    except brain_requests.UnknownOutcome:
+    except (brain_requests.UnknownOutcome, RoutePreviewRefused):
         raise
     except brain_requests.RequestError as error:
         raise BrokerError(str(error)) from None
@@ -399,16 +407,33 @@ def _settings():
 
 def _public_route(route):
     return {
+        'ok': bool(route.get('ok', True)),
+        'selected': bool(route.get('selected', route.get('ok', True))),
+        'read_only': True,
+        'model_called': False,
+        'task_dispatched': False,
         'mode': route.get('mode'),
         'model_id': route.get('model_id'),
+        'model_name': route.get('model_name') or '',
+        'model': route.get('model') or '',
+        'provider': route.get('provider') or '',
         'engine': route.get('engine'),
         'agent_source': route.get('agent_source'),
         'agent_label': route.get('agent_label'),
+        'resolved': route.get('resolved'),
+        'binding': route.get('binding'),
+        'task_access': route.get('task_access'),
         'model_default_agent': route.get('model_default_agent'),
         'global_agent': route.get('global_agent'),
         'routing_preset': route.get('routing_preset'),
         'reason': route.get('reason'),
+        'no_candidate_reason': route.get('no_candidate_reason') or '',
+        'connectivity': route.get('connectivity'),
+        'concurrency': route.get('concurrency'),
+        'alternatives': route.get('alternatives') or [],
+        'alternatives_note': route.get('alternatives_note') or '',
         'warnings': route.get('warnings') or [],
+        'candidates': route.get('candidates') or [],
         'excluded': route.get('excluded') or [],
         'estimated_cost_cny': route.get('estimated_cost_cny'),
         'budget_cny': route.get('budget_cny'),
@@ -416,7 +441,7 @@ def _public_route(route):
         'pricing': (route.get('cost') or {}).get('pricing'),
         'single_request_output': route.get('single_request_output'),
         'model_scope': route.get('model_scope'),
-        'note': '这是路由预览，不派发任务、不等待模型。',
+        'note': route.get('note') or '这是路由预览，不调用模型、不派发任务、不替换模型、不自动重试、不产生费用。',
     }
 
 
@@ -425,8 +450,10 @@ def _candidates(context, payload):
     endpoint_controls = execution_endpoints.snapshot()
     _keys(payload, ())
     import execution_engines
+    import execution_resources
     import model_agent_defaults
     import model_registry as registry
+    import model_router
     import model_scope
     settings = _settings()
     try:
@@ -434,6 +461,7 @@ def _candidates(context, payload):
     except ValueError as error:
         raise BrokerError('执行模型范围设置无效，已拒绝候选查询：' + str(error)) from None
     data = registry.list_models()
+    reservations, res_error = execution_resources.safe_snapshot()
     ready = {}
 
     def agent_ready(engine):
@@ -462,6 +490,11 @@ def _candidates(context, payload):
             execution_endpoints.gate(engine, model, settings, controls=endpoint_controls, automatic=True)
         except ValueError as error:
             endpoint_error = str(error)
+        manual_endpoint_error = ''
+        try:
+            execution_endpoints.gate(engine, model, settings, controls=endpoint_controls, automatic=False)
+        except ValueError as error:
+            manual_endpoint_error = str(error)
         selectable = bool(enabled and scope_ok and agent.get('ready') and not endpoint_error)
         native_policy_error = ''
         if model.get('provider') == 'workbuddy':
@@ -474,6 +507,12 @@ def _candidates(context, payload):
             import codex_worker
             try:
                 codex_worker.authorize(settings)
+            except ValueError as error:
+                native_policy_error = str(error)
+        elif engine == 'antigravity':
+            import antigravity_worker
+            try:
+                antigravity_worker.authorize(settings)
             except ValueError as error:
                 native_policy_error = str(error)
         reasons = []
@@ -492,6 +531,10 @@ def _candidates(context, payload):
             'api_key_set': bool(model.get('api_key_set')),
             'engine': engine, 'agent_source': source,
             'endpoint_allowed': not endpoint_error,
+            'auto_candidate': not endpoint_error,
+            'manual_endpoint_allowed': not manual_endpoint_error,
+            'is_current_model': bool(
+                (endpoint_controls['endpoints'].get(engine) or {}).get('current_model') == model.get('id')),
             'agent_label': execution_engines.LABELS.get(engine, engine),
             'agent_ready': bool(agent.get('ready')),
             'agent_message': _text(agent.get('message'), 300),
@@ -516,7 +559,12 @@ def _candidates(context, payload):
             'max_task_complexity': model.get('max_task_complexity'),
             'cost_preference': model.get('cost_preference'),
             'routing_preset': model.get('routing_preset'),
+            'connectivity': model_router.describe_connectivity(
+                model, runtime=agent if model.get('provider') in execution_engines.NATIVE_AGENTS else None),
+            'resource_scope': execution_resources.backend_scope_info(
+                engine, model, connection=agent.get('configuration_values') if isinstance(agent, dict) else None),
             'identity_state': 'declared',
+            **({'account_verification': model.get('account_verification')} if model.get('provider') == 'codex' else {}),
         })
     default_model = data.get('default_model')
     default_row = next((row for row in rows if row['model_id'] == default_model), None)
@@ -544,6 +592,8 @@ def _candidates(context, payload):
         'rows':[{k:r[k] for k in ('id','enabled','ready','diagnostic')} for r in endpoints['rows']]}
     return {'models': rows, 'default_model': default_model,
             'execution_endpoints':endpoint_diagnostics,
+            'concurrency': execution_resources.capacity_summary(
+                settings, reservations=reservations, registry_error=res_error),
             'workflow': {key: settings.get(key) for key in
                          ('enabled', 'readable', 'model_scope', 'paid_allowed',
                           'enforce_paid_budget', 'enforce_model_call_limit', 'execution_agent','max_parallel_tasks')},
@@ -562,7 +612,7 @@ def _candidates(context, payload):
 
 
 def _route_body(context, payload, require_model):
-    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance')
+    allowed = ('model_id', 'prompt', 'kind', 'files', 'acceptance', 'write_scope', 'readonly_files', 'thinking_level')
     _keys(payload, allowed)
     model_id = _text(payload.get('model_id'), 80)
     if require_model and not model_id:
@@ -578,6 +628,15 @@ def _route_body(context, payload, require_model):
         acceptance = _string_list(acceptance, '验收条件', 1, 20)
     body = {'project': context.project, 'prompt': _text(payload.get('prompt'), 50000),
             'kind': kind, 'files': [item.strip() for item in files], 'route_mode': 'manual'}
+    if 'write_scope' in payload:
+        body['write_scope'] = payload['write_scope']
+    if payload.get('thinking_level') is not None:
+        body['thinking_level'] = payload['thinking_level']
+    if 'readonly_files' in payload:
+        readonly = payload['readonly_files']
+        if not isinstance(readonly, list) or len(readonly) > 30 or any(not isinstance(v, str) or not v.strip() for v in readonly):
+            raise BrokerError('只读文件需要是最多 30 个非空路径')
+        body['readonly_files'] = [v.strip() for v in readonly]
     if model_id:
         body['model_id'] = model_id
     if acceptance is not None:
@@ -626,20 +685,20 @@ def _choose_route(context, body):
 
 
 def _preview(context, payload):
+    import panel_server as panel
     body, _acceptance = _route_body(context, payload, require_model=True)
     try:
-        route = _choose_route(context, body)
+        route = panel.preview_route(body, trusted=context, require_brain_agent=True)
+    except panel.RoutePreviewError as error:
+        raise RoutePreviewRefused(str(error), preview=_public_route(error.preview)) from None
     except ValueError as error:
         raise BrokerError(str(error)) from None
-    if route.get('engine') not in execution_engines.AGENTS:
-        raise BrokerError('主脑派发需要 Agent 执行器，当前模型解析到 %s；不会静默回退'
-                          % route.get('engine'))
     return {'preview': _public_route(route), 'project': context.project}
 
 
 def _dispatch(context, payload):
     allowed = ('request_id', 'prompt', 'model_id', 'kind', 'files', 'readonly_files', 'write_scope', 'acceptance',
-               'title')
+               'title', 'thinking_level')
     _keys(payload, allowed, required=('request_id', 'prompt'))
     request_id = brain_context.clean_request_id(payload.get('request_id'))
     prompt = _text(payload.get('prompt'), 50000)
@@ -662,6 +721,8 @@ def _dispatch(context, payload):
         import endpoint_access
         endpoint_access.policy_for_dispatch(kind,payload['write_scope'])
         journal_payload['write_scope']=payload['write_scope']
+    if payload.get('thinking_level') is not None:
+        journal_payload['thinking_level'] = payload['thinking_level']
     if 'readonly_files' in payload:
         readonly=payload['readonly_files']
         if not isinstance(readonly,list) or len(readonly)>30 or any(not isinstance(v,str) or not v.strip() for v in readonly):
@@ -678,7 +739,7 @@ def _dispatch(context, payload):
     body = {'prompt': prompt, 'kind': kind, 'files': [item.strip() for item in files],
             'project': context.project, 'route_mode': 'manual',
             'routing': {'acceptance': acceptance}, 'source': 'brain'}
-    for key in ('write_scope','readonly_files'):
+    for key in ('write_scope','readonly_files','thinking_level'):
         if key in journal_payload:body[key]=journal_payload[key]
     if not _settings().get('enabled'):
         raise BrokerError('协作总开关已关闭，主脑接口不会派发新任务')

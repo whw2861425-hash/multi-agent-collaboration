@@ -36,7 +36,7 @@ PACKAGE = 'model-desk-dsh-brain'
 ENV_NAME = 'MODEL_DESK_DSH_BRAIN_CONFIG'
 FILES = ('index.cjs', 'account.cjs', 'wakeup.cjs', 'client.mjs', 'package.json', 'cordis.patch.yml', 'README.md', 'LICENSE',
          'dsh_brain_desktop.py', 'dsh_brain_plugin.py', 'tools/cli.cjs')
-RUNTIME_FILES = ('brain_mcp_server.py','brain_context.py','brain_transport.py','brain_gateway.py',
+RUNTIME_FILES = ('brain_mcp_server.py','brain_host_adapters.py','brain_context.py','brain_transport.py','brain_gateway.py',
                  'brain_plan.py','approved_plan.py','integration_queue.py',
                  'brain_requests.py','failure_classification.py','execution_result.py',
                  'task_status.py','integration_status.py',
