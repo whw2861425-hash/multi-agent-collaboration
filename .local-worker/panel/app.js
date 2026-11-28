@@ -613,6 +613,7 @@ if(!window.modelDeskHost&&!viewQuery.has('project')&&!viewQuery.has('view')){
 }
 let projectView=window.modelDeskInitialView|| (viewQuery.get('project')?{mode:'project',project:viewQuery.get('project')}:viewQuery.get('view')==='all'?{mode:'all',project:null}:rememberedPanelView||{mode:'unbound',project:null});
 let viewEpoch=0;
+const fixedAppProject=window.modelDeskAppContext?.view?.project;
 const approvedPlanUI=window.ModelDeskApprovedPlan?.create({api,getView:()=>({...projectView}),toast});
 const projectMapUI=window.ModelDeskProjectMap?.create({api,getView:()=>({...projectView}),getTasks:()=>state.tasks||[],toast});
 if($('project-map-open'))$('project-map-open').onclick=()=>projectMapUI?projectMapUI.open():toast('项目地图资源尚未加载，请刷新工作台。',true);
@@ -717,6 +718,7 @@ function closeProjectMenu(){
 function toggleProjectMenu(){const menu=$('project-view-menu');if(!menu)return;if(menu.hidden)openProjectMenu();else closeProjectMenu();}
 // The catalog aggregates every known project, so cache it briefly instead of re-reading on every menu open.
 async function loadProjectCatalog(force=false){
+  if(fixedAppProject)return;
   if(!force&&projectCatalogAt&&Date.now()-projectCatalogAt<30000)return;
   try{const catalog=await api('/api/projects');mergeKnownProjects(catalog);projectCatalogAt=Date.now();}
   catch(error){if(!error.stale)mergeKnownProjects(null);}
@@ -724,7 +726,7 @@ async function loadProjectCatalog(force=false){
 }
 // Explicit choice only: never derives a project from the service cwd or another panel's last project.
 async function switchToProject(project){
-  if(!project)return;
+  if(!project||fixedAppProject)return;
   closeProjectMenu();
   if(projectView.mode==='project'&&sameProjectPath(projectView.project,project))return;
   try{
@@ -843,7 +845,8 @@ function renderProjectView(){
     path.textContent=projectView.project;
     row.hidden=!projectPathPinned;
     sw.textContent='切换项目';
-    status.textContent=`当前项目：${projectView.project}`;
+    sw.hidden=!!fixedAppProject;
+    status.textContent=`当前项目：${projectView.project}${window.modelDeskAppContext?.readOnly?' · 只读':''}`;
   }else{
     name.textContent=projectView.mode==='all'?'全部项目（显式视图）':'尚未选择项目';
     name.title=projectView.mode==='all'?'由 URL 或宿主显式指定的全部项目视图；日常按单个项目使用':'尚未选择项目：点击“选择项目”，不会使用服务安装目录或其它页面的记录';
