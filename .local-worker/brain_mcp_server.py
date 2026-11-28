@@ -2,7 +2,8 @@
 
 This is *not* the Codex panel MCP: it exposes a small fixed set of collaboration
 operations to a main-brain host, never a generic HTTP proxy, command runner, file
-reader, configuration writer or token getter.  The project, host, role, owner,
+reader, configuration writer or token getter. A negotiated Antigravity App may
+open the project-bound workbench through a separate App-only handler. The project, host, role, owner,
 session binding and broker URL come from explicit trusted launcher flags; a tool
 call can never override them.
 
@@ -658,13 +659,39 @@ def _run(name, arguments):
 
 def build_server():
     server = Server('model-desk-brain')
+    workbench = None
+    if _CONTEXT is not None and _CONTEXT.host == 'antigravity' and _CONTEXT.role == 'brain':
+        import antigravity_mcp_app as app
+        workbench = app.WorkbenchApp(_CONTEXT, _PANEL_URL)
+
+        @server.list_resources()
+        async def _list_resources():
+            return workbench.resources() if app_enabled() else []
+
+        @server.read_resource()
+        async def _read_resource(uri):
+            if not app_enabled() or str(uri).rstrip('/') != app.RESOURCE:
+                raise ValueError('未知的模型工作台资源。')
+            return await anyio.to_thread.run_sync(workbench.read_resource)
+
+    def app_enabled():
+        return workbench is not None and app.supports_antigravity_ui(server.request_context.session)
 
     @server.list_tools()
     async def _list_tools() -> list[types.Tool]:
-        return tool_definitions()
+        tools = tool_definitions()
+        return tools + workbench.tools() if app_enabled() else tools
 
     @server.call_tool()
     async def _call_tool(name: str, arguments: dict):
+        if workbench is not None and name in (app.OPEN, app.PROXY):
+            if not app_enabled():
+                return _error('需要在支持 MCP Apps 的 Antigravity 应用中打开。')
+            try:
+                handler = workbench.open if name == app.OPEN else workbench.proxy
+                return await anyio.to_thread.run_sync(handler, arguments or {})
+            except (app.PanelError, ValueError, OSError) as error:
+                return _error(str(error))
         if name not in available_tools():
             return _error('未知的主脑工具')
         try:

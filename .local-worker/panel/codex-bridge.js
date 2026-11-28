@@ -2,6 +2,8 @@
 (() => {
   'use strict';
   window.modelDeskHost = true;
+  const app = window.modelDeskAppContext;
+  const hostName = app?.hostName || 'Codex';
   const pending = new Map();
   let nextId = 1;
   // Per-instance host context. The opener resolves host threadId to directory
@@ -27,16 +29,17 @@
   }
   // Called by app.js after the user picks a project; host events must not rebind.
   window.modelDeskLockProjectContext = () => { hostContextLocked = true; };
+  if (app?.view) projectContext(app.view);
   function notify(method, params) {
     window.parent.postMessage({jsonrpc:'2.0', method, params}, '*');
   }
   function request(method, params) {
-    if (window.parent === window) return Promise.reject(new Error('请从 Codex 的模型工作台入口打开。'));
+    if (window.parent === window) return Promise.reject(new Error(`请从 ${hostName} 的模型工作台入口打开。`));
     const id = nextId++;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         pending.delete(id);
-        reject(new Error('Codex 插件连接超时，请确认模型工作台已启用。'));
+        reject(new Error(`${hostName} 插件连接超时，请确认模型工作台已启用。`));
       }, 45000);
       pending.set(id, {resolve, reject, timeout});
       window.parent.postMessage({jsonrpc:'2.0', id, method, params}, '*');
@@ -56,7 +59,7 @@
       const item = pending.get(message.id);
       pending.delete(message.id);
       clearTimeout(item.timeout);
-      if (message.error) item.reject(new Error(message.error.message || 'Codex 插件请求失败。'));
+      if (message.error) item.reject(new Error(message.error.message || `${hostName} 插件请求失败。`));
       else item.resolve(message.result);
     }
   });

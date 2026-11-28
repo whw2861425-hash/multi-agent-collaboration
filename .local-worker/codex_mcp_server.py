@@ -23,6 +23,8 @@ import json
 import os
 import queue
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 import subprocess
 import tempfile
 import threading
@@ -53,6 +55,22 @@ BRIDGE_SCRIPT = "codex-bridge.js"
 API_HOST = "127.0.0.1"
 API_PORT = 8765
 API_BASE = f"http://{API_HOST}:{API_PORT}"
+_APP_PANEL_URL = ContextVar('workbench_app_panel_url', default=None)
+
+
+@contextmanager
+def panel_endpoint(base_url):
+    """Bind the panel client to a trusted loopback URL for this App request."""
+    from brain_transport import normalize_base_url
+    reset = _APP_PANEL_URL.set(normalize_base_url(base_url))
+    try:
+        yield
+    finally:
+        _APP_PANEL_URL.reset(reset)
+
+
+def _panel_base_url():
+    return _APP_PANEL_URL.get() or API_BASE
 
 RESOURCE_URI = "ui://model-desk/workbench-v2"
 UI_MIME = "text/html;profile=mcp-app"
@@ -180,7 +198,7 @@ def http_call(method: str, path: str, body=None, token: str | None = None, timeo
         headers["Content-Type"] = "application/json; charset=utf-8"
     if token:
         headers["X-Panel-Token"] = token
-    request = Request(API_BASE + path, data=payload, headers=headers, method=method)
+    request = Request(_panel_base_url() + path, data=payload, headers=headers, method=method)
     try:
         with _opener().open(request, timeout=timeout) as response:
             return response.status, _decode(response.read())
@@ -197,6 +215,9 @@ _TOKEN: dict[str, str | None] = {"value": None}
 def panel_token(force: bool = False, rejected_token: str | None = None) -> str:
     """Internal only: the real panel session token never reaches the UI."""
     with _TOKEN_LOCK:
+        endpoint = _panel_base_url()
+        if _TOKEN.get('endpoint', API_BASE) != endpoint:
+            _TOKEN.update(endpoint=endpoint, value=None)
         # Another concurrent request may already have replaced the rejected
         # credential. Reuse that replacement instead of refreshing once per tab.
         if _TOKEN["value"] and (not force or
@@ -214,7 +235,7 @@ def panel_token(force: bool = False, rejected_token: str | None = None) -> str:
 
 
 def service_workspace(timeout=panel_startup.PROBE_BUDGET):
-    return panel_startup.workspace(API_BASE, timeout=timeout)
+    return panel_startup.workspace(_panel_base_url(), timeout=timeout)
 
 
 _STARTUP_LOCK = threading.Lock()
@@ -222,7 +243,7 @@ _STARTUP_LOCK = threading.Lock()
 
 def _start_service(timeout=panel_startup.LAUNCH_BUDGET) -> None:
     """Run the existing launcher once, without an external browser."""
-    panel_startup.launch(ROOT, find_pwsh(), LAUNCHER, API_BASE, timeout, startup_environment())
+    panel_startup.launch(ROOT, find_pwsh(), LAUNCHER, _panel_base_url(), timeout, startup_environment())
 
 
 def ensure_service(timeout: int | None = None) -> bool:
@@ -287,7 +308,7 @@ def open_desk(view=None) -> dict:
     """Start (or reuse) the workbench for this workspace."""
     if not ensure_service():
         raise PanelError("模型工作台未能启动，请手动运行启动脚本检查。")
-    return {"ready": True, "url": API_BASE, "workspace": str(ROOT),
+    return {"ready": True, "url": _panel_base_url(), "workspace": str(ROOT),
             'view':project_scope.parse_view(view), 'ui_version':2}
 
 
@@ -444,7 +465,7 @@ def _escape_script(source: str) -> str:
     return re.sub(r"</(script)", r"<\\/\1", source, flags=re.IGNORECASE)
 
 
-def build_workbench_html(panel_dir: Path | None = None) -> str:
+def build_workbench_html(panel_dir: Path | None = None, *, app_context=None) -> str:
     """Inline every local page asset on each resource read.
 
     The long-lived MCP process need not know asset names added after it was
@@ -456,6 +477,8 @@ def build_workbench_html(panel_dir: Path | None = None) -> str:
     if not bridge_file.is_file():
         raise PanelError("工作台界面桥接脚本缺失，请检查 .local-worker/panel/codex-bridge.js。")
     bridge = bridge_file.read_text(encoding="utf-8")
+    if app_context is not None:
+        bridge = "window.modelDeskAppContext = " + json.dumps(app_context) + ";\n" + bridge
     link = re.compile(r'<link rel="stylesheet" href="/([a-z0-9-]+\.css)">')
     script = re.compile(r'<script src="/([a-z0-9-]+\.js)"></script>')
     styles = link.findall(index)
@@ -478,8 +501,8 @@ def build_workbench_html(panel_dir: Path | None = None) -> str:
     return script.sub(inline_script, index)
 
 
-def read_workbench(panel_dir: Path | None = None) -> list[ReadResourceContents]:
-    html = build_workbench_html(panel_dir)
+def read_workbench(panel_dir: Path | None = None, *, app_context=None) -> list[ReadResourceContents]:
+    html = build_workbench_html(panel_dir, app_context=app_context)
     return [ReadResourceContents(content=html, mime_type=UI_MIME, meta=UI_META)]
 
 

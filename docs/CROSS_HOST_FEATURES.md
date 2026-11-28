@@ -165,7 +165,7 @@ DSH 项目范围使用原生 `workspace-write` 策略并追加工具参数校验
 
 本次验证包括保存与任务快照的离线控制器测试、Codex/DSH 浏览器模拟视图、已安装 Pi/DSH 执行器连接本地模拟提供方的工具测试；不代表消耗真实模型额度的任务验收或两宿主桌面 GUI 人工验收。
 
-通用能力更新必须覆盖全部已支持的主脑；当前完整主脑宿主为 Codex、DSH。Antigravity 当前仅提供最小可移植项目级 MCP 入口（源码候选），尚未具备可靠原生聊天身份、通知或内联工作台证据，真实 CLI/GUI 待单独验证；WorkBuddy 尚在适配中，均不算已完成完整主脑支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
+通用能力更新必须覆盖全部已支持的主脑；当前完整主脑宿主为 Codex、DSH。Antigravity 提供项目级 MCP 工具与 App 侧栏，尚无可靠原生聊天身份或完成通知；WorkBuddy 尚在适配中，均不算已完成完整主脑支持。这里的全局是当前安装及其本机项目，不意味着其他电脑或尚未适配的 Agent 自动获得能力。
 
 ## 更新步骤
 
@@ -187,7 +187,7 @@ Codex/DSH 的正式主脑工具同时提供 `brain_finalize`、`brain_integrate`
 |---|---|---|---|
 | Codex | 全局 AGENTS 首次响应调用 `collaboration_status.py --project <受信项目>` | `brain_gateway._candidates` 与通用 `brain_mcp_server._preflight_signal` | CLI/规则安装检查；新聊天原生呈现须人工确认 |
 | DSH | 插件首次响应调用 `brain_preflight`，展示 `user_signal.text` | 同一候选解析与状态生成函数 | 用户已确认 0.2.10 已运行服务下的工作台与状态信号；独立冷启动失败，0.2.11 候选修复 |
-| Antigravity（最小 MCP 入口） | 工作区 `.agents/mcp_config.json` 或插件 `mcp_config.json` 挂载 `brain_mcp_server.py --host antigravity`，首轮调用 `brain_preflight` 展示 `user_signal.text` | 同一候选解析与 `_preflight_signal`（未显式绑定会话时为 `unknown`/`unavailable`，显式 `user_bound` 按真实开关与候选返回） | 仅配置生成器与离线 stdio/HTTP 协议检查；尚无原生聊天身份、通知或内联显示证据，真实 CLI/GUI 待主脑另测 |
+| Antigravity（最小 MCP 入口） | 工作区 `.agents/mcp_config.json` 或插件 `mcp_config.json` 挂载 `brain_mcp_server.py --host antigravity`，首轮调用 `brain_preflight` 展示 `user_signal.text` | 同一候选解析与 `_preflight_signal`（未显式绑定会话时为 `unknown`/`unavailable`，显式 `user_bound` 按真实开关与候选返回） | 配置生成器与离线 stdio/HTTP 首轮预检；App 侧栏的验证单独记录 |
 | 后续主脑 | 适配时接入原生首轮触发或全局规则 | 沿用相同数据和状态语义 | 未适配时保持未支持 |
 
 绿色表示本轮预检有明确项目、开关可读且开启、所需责任绑定可用、有当前范围内的可派发候选。灰色表示关闭，黄色表示已连接/本地链路可用但没有可派发候选，红色表示预检失败。开关开启本身不足以显示绿色。
@@ -195,6 +195,12 @@ Codex/DSH 的正式主脑工具同时提供 `brain_finalize`、`brain_integrate`
 Codex 沿用现有本地 CLI 派发，无需建立 DSH 使用的 broker 会话；项目来自受信调用目录，不能声称宿主二次核实。DSH 需要原生会话绑定及 broker 连接。二者都不因信号声称已实测模型 API 可达、任务成功或质量保证。只在首次回复及状态变化时显示，不每轮重复。
 
 回复提示由模型遵循指令输出，不是宿主强制渲染层。插件/规则完全未加载时无法保证提示出现；没有看到状态行，不应默认架构正确加载。Codex 全局规则更新后应新建聊天验证，旧聊天不承诺自动重载；用户可以在旧聊天明确要求重新预检。
+
+## Antigravity App 项目侧栏
+
+Antigravity App 2.34 及以上通过 MCP Apps 打开固定项目的模型工作台侧栏。侧栏复用工作台界面与受限回环代理，仅提供查看和预览。项目由已加载的插件配置明确指定。需要派发或验收时，由显式 `user_bound` 会话使用现有主脑工具。命令行仍使用原有文本工具。
+
+离线 stdio 回归覆盖 App 能力协商、手动入口与项目边界，另有 Codex MCP 和共享面板回归。参见 [Antigravity 主脑入口](../integrations/antigravity/README.md)。
 
 ## 执行端独立开关
 
