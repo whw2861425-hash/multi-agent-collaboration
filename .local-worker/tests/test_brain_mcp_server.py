@@ -1112,6 +1112,12 @@ class AntigravityEntryTests(unittest.TestCase):
             plugin_dir.relative_to(self.root),
             (plugin_dir / 'plugin.json').relative_to(self.root),
             (plugin_dir / 'mcp_config.json').relative_to(self.root),
+            (plugin_dir / 'assets').relative_to(self.root),
+            (plugin_dir / 'assets' / 'logo.svg').relative_to(self.root),
+            (plugin_dir / 'skills').relative_to(self.root),
+            (plugin_dir / 'skills' / 'model-desk-brain').relative_to(self.root),
+            (plugin_dir / 'skills' / 'model-desk-brain' / 'SKILL.md').relative_to(self.root),
+            (plugin_dir / 'README.md').relative_to(self.root),
         })
 
         summary = json.loads(stdout_default.getvalue())
@@ -1124,9 +1130,16 @@ class AntigravityEntryTests(unittest.TestCase):
         self.assertFalse(summary['mutations_allowed'])
         self.assertEqual(summary['files']['plugin_json'], str(plugin_dir / 'plugin.json'))
         self.assertEqual(summary['files']['mcp_config'], str(plugin_dir / 'mcp_config.json'))
+        self.assertEqual(summary['files']['logo_svg'], str(plugin_dir / 'assets' / 'logo.svg'))
+        self.assertEqual(summary['files']['skill_md'], str(plugin_dir / 'skills' / 'model-desk-brain' / 'SKILL.md'))
+        self.assertEqual(summary['files']['readme_md'], str(plugin_dir / 'README.md'))
         self.assertEqual(
             summary['bytes']['total'],
-            summary['bytes']['plugin_json'] + summary['bytes']['mcp_config'],
+            summary['bytes']['plugin_json']
+            + summary['bytes']['mcp_config']
+            + summary['bytes']['logo_svg']
+            + summary['bytes']['skill_md']
+            + summary['bytes']['readme_md'],
         )
 
         manifest_raw = (plugin_dir / 'plugin.json').read_bytes()

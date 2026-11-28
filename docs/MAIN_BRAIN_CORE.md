@@ -152,3 +152,14 @@ $py = 'D:\Apps\model-desk\.local-worker\venv\Scripts\python.exe'
 - **路径与写入约束**：生成器校验显式传入的本机绝对工作台、Python 与项目目录（含空格路径），默认仅向标准输出打印 JSON，传入 `--output` 时只独占创建单一新文件（拒绝覆盖已有文件、拒绝写入 `.model-desk` 或 `.gemini`/`.antigravity` 全局设置目录）。不启动服务、不安装插件、不注册进隔离执行 worker。
 - **身份与责任边界**：未显式绑定会话时身份保持 `unknown`，所有变更工具拒绝执行；显式 `--session-binding user_bound --session-id <id>` 时按既有项目隔离与原拥有者/责任会话约束生效，且禁止声称 `host_verified`（`native_session` 仍为 `unknown`）。共享同一工作区配置的不同聊天不会自动区分原生会话。
 - **首轮信号与未具备能力**：首轮回复通过共享 `brain_preflight.user_signal` 说明真实候选。尚无可靠原生聊天身份、完成通知/后台自动唤醒或原生内联工作台显示的实际证据，不暴露 `brain_wait` / `brain_wakeup_probe`。离线协议/生成器测试不代表原生 Antigravity CLI/GUI 已实测通过，真实 CLI/GUI 测试由主脑单独处理。
+
+## 三主控解耦插件入口（2026-11-28）
+
+为使 DSH、Codex、Antigravity 三者作为主控时互不耦合、均可独立以插件形态完成任务派发与独立验收：
+
+- 公共工作台 UI 打包与回环代理独立为 `.local-worker/workbench_mcp_app.py`；宿主扩展统一经 `.local-worker/brain_host_adapters.py` 注册，`brain_mcp_server.py` 不再硬编码特定宿主分支。
+- 三个独立插件目录分别维护各自宿主适配器与打包/配置生成器：
+  - `integrations/dsh-brain/`（`--host dsh`）
+  - `integrations/codex-brain/`（`--host codex`，新增 `prepare_codex_brain.py` 与 `codex_brain_app.py`）
+  - `integrations/antigravity/`（`--host antigravity`，`prepare_modeldesk.py` 生成完整 5 文件自包含插件包）
+- 三者均复用同一 `brain_gateway`、`brain_requests`、`delegation_policy` 与项目记录隔离，跨宿主不可冒用所有权验收或整改他人任务。

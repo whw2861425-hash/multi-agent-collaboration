@@ -1,5 +1,17 @@
 # 跨主脑功能更新约定
 
+## DSH / Codex / Antigravity 三主控解耦与独立插件化（2026-11-28 源码候选）
+
+主脑协作核心与工作台 UI 层已按“宿主中立核心 + 宿主适配器注册表 + 三端独立插件包”完成解耦：
+
+- **宿主中立 UI 层（`.local-worker/workbench_mcp_app.py`）**：将工作台单文件 HTML 打包、白名单回环代理与项目绑定只读应用基类从 `codex_mcp_server.py` 抽离；`codex_mcp_server.py` 保留既有公开符号与 Codex 线程目录查询，向后兼容旧配置。
+- **宿主适配器注册表（`.local-worker/brain_host_adapters.py`）**：将 `brain_mcp_server.py` 中原先按 `dsh` / `antigravity` 硬编码的扩展分支收敛为声明式适配器注册（`dsh`：唤醒钩子；`codex`：协商 `openai/ui` 只读面板 `codex_brain_app.py`；`antigravity`：协商 `com.google.antigravity/ui` 侧栏 `antigravity_mcp_app.py`；未知宿主自动回退为纯宿主中立工具），并在 `configure_context` 对错配的完成通知宿主保持 fail-closed 拒绝。
+- **三端独立插件包**：
+  - **DSH**：`integrations/dsh-brain/`（既有 11 文件 Cordis 插件，保持兼容）。
+  - **Codex**：新增 `integrations/codex-brain/prepare_codex_brain.py` 与 [README](../integrations/codex-brain/README.md)，生成独立项目范围插件包（`plugin.json`、`mcp_config.json`、`codex_mcp.toml`、`skills/model-desk-brain/SKILL.md`、`README.md`），通过 `brain_mcp_server.py --host codex` 直接完成预检、派发、交付、独立验收、整改与集成，不再耦合全局 `AGENTS.md` 或 CLI 脚本。
+  - **Antigravity**：升级 `integrations/antigravity/prepare_modeldesk.py` 的 `--plugin-output`，生成完整自包含插件包（`plugin.json`、`mcp_config.json`、`assets/logo.svg`、`skills/model-desk-brain/SKILL.md`、`README.md`），彻底解除 `antigravity_mcp_app.py` 对 `codex_mcp_server.py` 的导入依赖。
+- **验证边界**：离线回归覆盖模块零跨宿主导入断言、三宿主独立插件配置生成与原子回滚、三宿主完整 mock 派发/状态/交付/独立验收闭环及跨宿主所有权隔离；不代表三端桌面原生 GUI 人工点验已完成，原生会话核实与 Codex/Antigravity 原生完成唤醒仍如实保持未支持。
+
 ## Antigravity 最小可移植主脑 MCP 入口（2026-11-28 源码候选）
 
 新增项目范围配置生成器 `integrations/antigravity/prepare_modeldesk.py` 与使用指引 [integrations/antigravity/README.md](../integrations/antigravity/README.md)，面向官方 Antigravity（`https://antigravity.google/docs/cli/mcp/`）支持的工作区 `.agents/mcp_config.json` 与插件 `mcp_config.json`。入口直接复用既有 `brain_mcp_server.py --host antigravity` 与公共候选、路由预览、派发、状态、交付、独立验收、整改与计划接口，不新增协议、不启用自动启动服务、不修改真实 Antigravity 全局设置、不安装插件，也不注册进隔离执行器。

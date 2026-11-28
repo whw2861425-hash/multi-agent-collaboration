@@ -29,6 +29,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 import brain_context
+import brain_host_adapters
 import brain_transport
 
 TOOL_CONNECT = 'brain_connect'
@@ -64,18 +65,15 @@ _ACTIVE_WAIT = None
 
 
 def probe_available():
-    if _CONTEXT is None or _CONTEXT.host!='dsh' or _CONTEXT.role!='brain':return False
-    try:
-        import dsh_notify
-        config=dsh_notify.config()
-        return config['SESSION']==_CONTEXT.native_session.value and config['OWNER']==_CONTEXT.owner
-    except ValueError:return False
+    if _CONTEXT is None:
+        return False
+    return brain_host_adapters.get_adapter(_CONTEXT.host).probe_available(_CONTEXT)
 
 
 def available_tools():
     return (*TOOLS,TOOL_WAKE_PROBE,TOOL_WAIT) if probe_available() else TOOLS
 
-_CONNECT_HINT = ('模型工作台未连接。请先运行本机启动脚本（打开模型工作台）或 Codex 的 open_model_desk，'
+_CONNECT_HINT = ('模型工作台未连接。请先运行本机启动脚本（打开模型工作台），'
                  '然后显式调用 brain_connect；本接口不会自动启动服务。')
 
 _EVIDENCE_SOURCES = ['reviewer_file', 'reviewer_test', 'reviewer_inspection',
@@ -577,8 +575,8 @@ def _run(name, arguments):
         if action!='start' and (not isinstance(probe_id,str) or not re.fullmatch(r'probe-[0-9a-f]{32}',probe_id)):
             raise ValueError('需要明确的原探针编号')
         _call('describe',{})  # stale broker capability must be reconnected explicitly
-        import dsh_notify
-        return _ok(dsh_notify.probe(action,probe_id),'已返回原聊天唤醒诊断状态；不是任务执行或验收。')
+        adapter = brain_host_adapters.get_adapter(_CONTEXT.host)
+        return _ok(adapter.wakeup_probe(action,probe_id),'已返回原聊天唤醒诊断状态；不是任务执行或验收。')
     if name == TOOL_CONNECT:
         _strict(arguments, (), 'connect')
         return _ok(_connect(), '已显式连接本机主脑控制器；私有连接能力仅保存在本进程内。')
@@ -659,10 +657,10 @@ def _run(name, arguments):
 
 def build_server():
     server = Server('model-desk-brain')
-    workbench = None
-    if _CONTEXT is not None and _CONTEXT.host == 'antigravity' and _CONTEXT.role == 'brain':
-        import antigravity_mcp_app as app
-        workbench = app.WorkbenchApp(_CONTEXT, _PANEL_URL)
+    adapter = brain_host_adapters.get_adapter(_CONTEXT.host if _CONTEXT is not None else None)
+    workbench = adapter.create_ui_app(_CONTEXT, _PANEL_URL)
+    if workbench is not None:
+        import workbench_mcp_app as ui_core
 
         @server.list_resources()
         async def _list_resources():
@@ -670,12 +668,12 @@ def build_server():
 
         @server.read_resource()
         async def _read_resource(uri):
-            if not app_enabled() or str(uri).rstrip('/') != app.RESOURCE:
+            if not app_enabled() or str(uri).rstrip('/') != ui_core.RESOURCE_URI:
                 raise ValueError('未知的模型工作台资源。')
             return await anyio.to_thread.run_sync(workbench.read_resource)
 
     def app_enabled():
-        return workbench is not None and app.supports_antigravity_ui(server.request_context.session)
+        return workbench is not None and adapter.supports_ui(server.request_context.session)
 
     @server.list_tools()
     async def _list_tools() -> list[types.Tool]:
@@ -684,13 +682,13 @@ def build_server():
 
     @server.call_tool()
     async def _call_tool(name: str, arguments: dict):
-        if workbench is not None and name in (app.OPEN, app.PROXY):
+        if workbench is not None and name in (ui_core.TOOL_OPEN, ui_core.TOOL_PANEL):
             if not app_enabled():
-                return _error('需要在支持 MCP Apps 的 Antigravity 应用中打开。')
+                return _error('需要在支持 MCP Apps 的宿主应用中打开。')
             try:
-                handler = workbench.open if name == app.OPEN else workbench.proxy
+                handler = workbench.open if name == ui_core.TOOL_OPEN else workbench.proxy
                 return await anyio.to_thread.run_sync(handler, arguments or {})
-            except (app.PanelError, ValueError, OSError) as error:
+            except (ui_core.PanelError, ValueError, OSError) as error:
                 return _error(str(error))
         if name not in available_tools():
             return _error('未知的主脑工具')
@@ -758,13 +756,7 @@ def configure(args):
         native_session=args.native_session_id,
         operator_session=args.session_id, session_binding=args.session_binding,
         launcher=args.launcher)
-    if os.environ.get('MODEL_DESK_COMPLETION_HOST')=='dsh':
-        import dsh_notify
-        config=dsh_notify.config()
-        if (_CONTEXT.host!='dsh' or _CONTEXT.role!='brain'
-                or config['SESSION']!=_CONTEXT.native_session.value or config['OWNER']!=_CONTEXT.owner):
-            raise ValueError('DSH 通知通道与主脑启动身份不一致')
-        os.environ['MODEL_DESK_DSH_WAKE_BINDING']=_CONTEXT.binding_key
+    brain_host_adapters.configure_context(_CONTEXT)
     _TRANSPORT = None
     _ALLOW_SERVICE_START = bool(getattr(args, 'allow_service_start', False))
     return _CONTEXT
@@ -778,7 +770,7 @@ def main(argv=None) -> None:
     args = parse_args(argv)
     try:
         configure(args)
-    except (brain_context.ContextError, brain_transport.TransportError) as error:
+    except (brain_context.ContextError, brain_transport.TransportError, ValueError) as error:
         print('主脑 MCP 启动配置无效：' + _redact(str(error)), file=sys.stderr)
         raise SystemExit(2)
     anyio.run(serve)
