@@ -614,9 +614,10 @@ class EndToEndLoopTests(unittest.TestCase):
         self.assertFalse(returned['isError'], text(returned))
         self.assertEqual(payload(returned)['receipt']['summary']['state'], policy.RETURNED)
 
+        rework_note = '整改补充：避免复述原提示词的措辞陷阱，仅修改 a.py。'
         rework = self.client.call('brain_rework', {
             'request_id': 'loop-rework', 'parent_task_id': task_id,
-            'instructions': '整改补充：避免复述原提示词的措辞陷阱，仅修改 a.py。'})
+            'instructions': rework_note})
         self.assertFalse(rework['isError'], text(rework))
         child_id = payload(rework)['task']['task_id']
         self.assertNotEqual(child_id, task_id)
@@ -624,9 +625,15 @@ class EndToEndLoopTests(unittest.TestCase):
         # Declared instructions pass the local strict validation and reach the
         # child prompt as an explicit override block.
         child_prompt = (registry.task_dir(child_id, str(self.project)) / 'prompt.txt').read_text(encoding='utf-8')
-        self.assertIn('整改补充：避免复述原提示词的措辞陷阱，仅修改 a.py。', child_prompt)
+        self.assertIn(rework_note, child_prompt)
+        # The idempotent repeat must repeat the identical instructions too:
+        # they are part of the strict rework journal payload, so omitting them
+        # is a different request, not a reuse of the original one.
         same = self.client.call('brain_rework', {
-            'request_id': 'loop-rework', 'parent_task_id': task_id})
+            'request_id': 'loop-rework', 'parent_task_id': task_id,
+            'instructions': rework_note})
+        self.assertFalse(same['isError'], text(same))
+        self.assertTrue(payload(same)['reused'])
         self.assertEqual(payload(same)['task']['task_id'], child_id)
         self.assertEqual(self.submitted, [task_id, child_id])
         second_slot = self.client.call('brain_rework', {
