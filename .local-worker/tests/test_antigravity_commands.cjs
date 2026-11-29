@@ -30,8 +30,14 @@ function setup(t) {
   };
 }
 
+const realPayload = (command, extra = {}) => ({
+  CommandLine: command, toolSummary: 'Check status', WaitMsBeforeAsync: 3000, ...extra,
+});
+
 test('direct command grammar permits tests and read-only Git operations', t => {
   const { workspace, policy } = setup(t);
+  const subdir = path.join(workspace, 'subdir');
+  fs.mkdirSync(subdir);
   for (const command of [
     'node --check "test file.js"', 'node --test', 'node --test "test file.js"',
     'node --check "' + path.join(workspace, 'test file.js') + '"',
@@ -40,14 +46,29 @@ test('direct command grammar permits tests and read-only Git operations', t => {
     'git status --short', 'git diff --stat -- fixture.txt', 'git log -1 --oneline',
     'git show HEAD~1', 'git rev-parse --show-toplevel', 'git ls-files -- fixture.txt',
   ]) {
-    assert.match(commandTarget({ CommandLine: command, Cwd: workspace }, policy).target, /^command:[a-f0-9]{64}$/,
+    assert.match(commandTarget(realPayload(command), policy).target, /^command:[a-f0-9]{64}$/,
       command);
   }
+  const withoutCwd = commandTarget(
+    { CommandLine: 'git status --short', toolSummary: 'Check status', WaitMsBeforeAsync: 3000 },
+    policy,
+  );
+  const withWorkspaceCwd = commandTarget(
+    realPayload('git status --short', {
+      Cwd: workspace, SafeToAutoRun: false, BypassSandbox: false, IsDaemon: false, NotificationTimeoutSeconds: 30,
+    }),
+    policy,
+  );
+  const withSubdirCwd = commandTarget(realPayload('git status --short', { Cwd: subdir }), policy);
+  assert.match(withoutCwd.target, /^command:[a-f0-9]{64}$/);
+  assert.equal(withoutCwd.target, withWorkspaceCwd.target);
+  assert.match(withSubdirCwd.target, /^command:[a-f0-9]{64}$/);
+  assert.notEqual(withSubdirCwd.target, withoutCwd.target);
 });
 
 test('command guard rejects shell forms, unsupported options and protected targets', t => {
-  const { workspace, original, policy } = setup(t);
-  const check = (command, extra = {}) => commandTarget({ CommandLine: command, Cwd: workspace, ...extra }, policy);
+  const { workspace, original, root, policy } = setup(t);
+  const check = (command, extra = {}) => commandTarget(realPayload(command, extra), policy);
   for (const command of [
     'git status; git log', 'git status | git log', 'git status & git log', 'git status > fixture.txt',
     'git status < fixture.txt', 'git status ' + String.fromCharCode(96), 'git $(status)', 'git ${SHELL}',
@@ -65,10 +86,43 @@ test('command guard rejects shell forms, unsupported options and protected targe
     'npm test', 'pip install pytest', 'npx pytest', 'powershell dir', 'cmd dir', 'node -e foo',
     'python -m pytest -p plugin', 'py -m pytest --junitxml=fixture.txt',
   ]) assert.equal(check(command).reason, 'command_not_allowed', command);
-  assert.equal(check('git status', { Cwd: original }).reason, 'command_path');
-  assert.equal(check('git status', { Cwd: '.' }).reason, 'command_path');
-  assert.equal(check('git status', { Unknown: true }).reason, 'command');
-  assert.equal(check('git status', { Cwd: null }).reason, 'command');
+  for (const cwd of [
+    original, root, '.', '', path.join(workspace, 'fixture.txt'), path.join(workspace, 'missing'),
+  ]) {
+    assert.equal(check('git status --short', { Cwd: cwd }).reason, 'command_path', cwd);
+  }
+  const bypass = check('git status --short', { BypassSandbox: true });
+  assert.equal(bypass.reason, 'command_sandbox');
+  assert.equal(bypass.target, undefined);
+  const daemon = check('git status --short', { IsDaemon: true });
+  assert.equal(daemon.reason, 'command_daemon');
+  assert.equal(daemon.target, undefined);
+  for (const payload of [
+    { CommandLine: 'git status --short', WaitMsBeforeAsync: 3000 },
+    { CommandLine: 'git status --short', toolSummary: 'Check status' },
+    { CommandLine: 'git status --short' },
+    { CommandLine: 'git status --short', Cwd: workspace, WaitMsBeforeAsync: 3000 },
+    { CommandLine: 'git status --short', Cwd: workspace, toolSummary: 'Check status' },
+    { toolSummary: 'Check status', WaitMsBeforeAsync: 3000 },
+    realPayload(''),
+    realPayload('   '),
+    realPayload('git status --short', { Unknown: true }),
+    realPayload('git status --short', { Cwd: null }),
+    realPayload('git status --short', { toolSummary: 123 }),
+    realPayload('git status --short', { WaitMsBeforeAsync: -1 }),
+    realPayload('git status --short', { WaitMsBeforeAsync: 1.5 }),
+    realPayload('git status --short', { WaitMsBeforeAsync: '3000' }),
+    realPayload('git status --short', { SafeToAutoRun: 'true' }),
+    realPayload('git status --short', { BypassSandbox: 'false' }),
+    realPayload('git status --short', { IsDaemon: 1 }),
+    realPayload('git status --short', { NotificationTimeoutSeconds: -1 }),
+    realPayload('git status --short', { NotificationTimeoutSeconds: 1.5 }),
+    realPayload('git status --short', { NotificationTimeoutSeconds: '30' }),
+  ]) {
+    const result = commandTarget(payload, policy);
+    assert.equal(result.reason, 'command', JSON.stringify(payload));
+    assert.equal(result.target, undefined, JSON.stringify(payload));
+  }
 });
 
 test('hook records progress and a command receipt only for the bound session', t => {
@@ -76,7 +130,7 @@ test('hook records progress and a command receipt only for the bound session', t
   const hook = (name, args, conversationId = policy.session) => evaluate({
     conversationId, workspacePaths: [workspace], toolCall: { name, args },
   }, policy, 'tool');
-  const command = { CommandLine: 'git status', Cwd: workspace };
+  const command = realPayload('git status --short');
   assert.equal(hook('run_command', command, 'another-session').decision, 'deny');
   assert.equal(hook('unknown_tool', command).decision, 'deny');
   assert.equal(hook('update_steps', { Steps: [{ Title: 'Finish', Status: 'done' }] }).decision, 'allow');

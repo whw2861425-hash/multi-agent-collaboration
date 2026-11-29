@@ -90,10 +90,14 @@ function toolTarget(args, policy, kind, extra = []) {
 }
 
 const commandFields = new Map([
-  ['CommandLine', value => typeof value === 'string'],
+  ['CommandLine', value => typeof value === 'string' && value.trim().length > 0],
+  ['toolSummary', value => typeof value === 'string'],
+  ['WaitMsBeforeAsync', value => Number.isSafeInteger(value) && value >= 0],
   ['Cwd', value => typeof value === 'string'],
   ['SafeToAutoRun', value => typeof value === 'boolean'],
-  ['WaitMsBeforeAsync', value => Number.isSafeInteger(value) && value >= 0],
+  ['BypassSandbox', value => typeof value === 'boolean'],
+  ['IsDaemon', value => typeof value === 'boolean'],
+  ['NotificationTimeoutSeconds', value => Number.isSafeInteger(value) && value >= 0],
 ]);
 const gitOptions = new Map([
   ['status', /^(?:-s|-b|--short|--branch|--porcelain(?:=v[12])?|--untracked-files=(?:no|normal|all))$/],
@@ -191,10 +195,17 @@ function commandArguments(tokens, cwd, policy) {
 
 function commandTarget(args, policy) {
   if (policy.kind !== 'edit') return { reason: 'read_only' };
-  if (!shape(args, commandFields) || !Object.hasOwn(args, 'CommandLine') || !Object.hasOwn(args, 'Cwd')) {
+  if (!shape(args, commandFields) || !Object.hasOwn(args, 'CommandLine')) {
     return { reason: 'command' };
   }
-  const { CommandLine: command, Cwd: cwd } = args;
+  const hasRealFields = Object.hasOwn(args, 'toolSummary') && Object.hasOwn(args, 'WaitMsBeforeAsync');
+  const hasLegacyCwd = Object.hasOwn(args, 'Cwd')
+    && !Object.hasOwn(args, 'toolSummary') && !Object.hasOwn(args, 'WaitMsBeforeAsync');
+  if (!hasRealFields && !hasLegacyCwd) return { reason: 'command' };
+  if (args.BypassSandbox === true) return { reason: 'command_sandbox' };
+  if (args.IsDaemon === true) return { reason: 'command_daemon' };
+  const command = args.CommandLine;
+  const cwd = Object.hasOwn(args, 'Cwd') ? args.Cwd : policy.workspace;
   if (!command || command.length > 8192) return { reason: 'command' };
   // Parse a small direct-argument grammar shared by the hook and the bridge.
   // Only a whole argument may be double-quoted. No shell expansion is allowed.
@@ -208,7 +219,7 @@ function commandTarget(args, policy) {
   if (!tokens.length || !tokens.every(token => token.contiguous) || tokens.at(-1).end !== command.trimEnd().length
     || tokens[0].quoted || tokens.some(token => token.quoted && token.value.endsWith('\\'))
     || (process.platform !== 'win32' && command.includes('\\'))) return { reason: 'command_shell' };
-  if (!path.isAbsolute(cwd)) return { reason: 'command_path' };
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return { reason: 'command_path' };
   const { target: base } = commandPath(cwd, policy.workspace, policy);
   if (!base || !fs.statSync(base).isDirectory()) return { reason: 'command_path' };
   const reason = commandArguments(tokens, base, policy);
