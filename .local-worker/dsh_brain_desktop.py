@@ -192,8 +192,16 @@ def ours_matches(manifest, folder, home):
 
 def _probe_entry(container, relative):
     """Read one official entry from the asar or its unpacked resources/app form."""
-    import preset_runtime
     if container.suffix == '.asar':
+        # Only the asar form needs the workbench preset reader, and only here is
+        # its absence reported as the fixed diagnostic instead of a bare error.
+        try:
+            import preset_runtime
+        except ImportError as error:
+            if error.name != 'preset_runtime':
+                raise
+            raise SetupError('需要完整工作台 .local-worker 中的 preset_runtime 才能核对 DSH 官方安装；'
+                             '已安装副本只支持按原收据执行 uninstall') from None
         return preset_runtime._asar_read(container, relative)
     target = (container / relative).resolve(strict=True)
     if not target.is_relative_to(container.resolve()):
@@ -215,11 +223,46 @@ def probe_dsh(executable):
     try:
         manifest = json.loads(_probe_entry(archive, 'dsh/node_modules/@deepseek-ai/dsh/package.json'))
         _probe_entry(archive, CLI_RELATIVE)
+    except SetupError:
+        raise  # Fixed diagnostic from this installer, e.g. a missing preset reader.
     except (ValueError, OSError, KeyError):
         raise SetupError('无法确认该 DSH 安装的官方 desktop CLI') from None
     if manifest.get('version') not in VERIFIED_DSH:
         raise SetupError('该 DSH 版本尚未通过本安装器验证')
     return {'version': manifest['version'], 'cli': str(archive / CLI_RELATIVE)}
+
+
+def _uninstall_probe(executable, host):
+    """Resolve the recorded official CLI entry from the filesystem for uninstall.
+
+    Uninstall must also run from the installed copy without the workbench's
+    .local-worker, so the asar index cannot be parsed here: a recorded
+    app.asar entry stays trusted while that container file still exists. After
+    an in-place unpack the real manifest version and entry file are verified
+    instead, mirroring probe_dsh without preset_runtime. Anything else fails
+    closed instead of guessing the mutation target.
+    """
+    resources = Path(executable).parent / 'resources'
+    entry = Path(CLI_RELATIVE)
+    try:
+        relative = Path(host['cli']).relative_to(resources)
+    except (KeyError, TypeError, ValueError):
+        raise SetupError('安装收据中的 DSH 官方 CLI 记录无效；请先核查') from None
+    if len(relative.parts) != len(entry.parts) + 1 or relative.parts[1:] != entry.parts:
+        raise SetupError('安装收据中的 DSH 官方 CLI 记录无效；请先核查')
+    if relative.parts[0] == 'app.asar' and (resources / 'app.asar').is_file():
+        return host
+    unpacked = resources / 'app' / entry
+    if not unpacked.is_file():
+        raise SetupError('无法确认该 DSH 安装的官方 desktop CLI') from None
+    manifest = resources / 'app' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh' / 'package.json'
+    try:
+        version = json.loads(manifest.read_text(encoding='utf-8-sig')).get('version')
+    except (OSError, ValueError, AttributeError):
+        version = None
+    if version != host.get('version'):
+        raise SetupError('DSH 安装版本变化，需先核查') from None
+    return {'version': version, 'cli': str(unpacked)}
 
 
 def layout_drift(recorded, probe):
@@ -681,7 +724,7 @@ def uninstall(folder, *, environment=None, runner=None, stopped=None,
         try:
             host = plan['host']
             if has_ours(before):
-                probe = probe_dsh(explicit_path(plan['dsh_exe']))
+                probe = _uninstall_probe(explicit_path(plan['dsh_exe']), host)
                 if probe != host:
                     drift = layout_drift(host, probe)
                     if drift is None:

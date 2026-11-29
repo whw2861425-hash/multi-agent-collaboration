@@ -215,6 +215,17 @@ def assert_native_projection(case, responses):
 
 
 class ResultTextTests(unittest.TestCase):
+    def test_rework_strict_validation_accepts_declared_instructions_only(self):
+        arguments = {'request_id': 'strict-rework', 'parent_task_id': 'fixture-task',
+                     'instructions': '整改补充：避免复述原提示词的措辞陷阱。'}
+        with mock.patch.object(brain, '_call', return_value={'task': {'task_id': 'fixture-child'}}) as call, \
+             mock.patch.object(brain, 'probe_available', return_value=False):
+            accepted = brain._run(brain.TOOL_REWORK, arguments)
+            self.assertFalse(accepted.isError)
+            call.assert_called_once_with('rework', arguments)
+            with self.assertRaises(ValueError):
+                brain._run(brain.TOOL_REWORK, {**arguments, 'surprise': 'not declared'})
+
     def test_complete_compact_json_and_structured_content_are_equal(self):
         data = {'context': {'project': 'E:/测试/项目'}, 'task': {'accepted': False},
                 'answer': '第一行\n第二行\t"JSON"', 'empty': None}
@@ -604,11 +615,16 @@ class EndToEndLoopTests(unittest.TestCase):
         self.assertEqual(payload(returned)['receipt']['summary']['state'], policy.RETURNED)
 
         rework = self.client.call('brain_rework', {
-            'request_id': 'loop-rework', 'parent_task_id': task_id})
+            'request_id': 'loop-rework', 'parent_task_id': task_id,
+            'instructions': '整改补充：避免复述原提示词的措辞陷阱，仅修改 a.py。'})
         self.assertFalse(rework['isError'], text(rework))
         child_id = payload(rework)['task']['task_id']
         self.assertNotEqual(child_id, task_id)
         self.assertEqual(self.submitted, [task_id, child_id])
+        # Declared instructions pass the local strict validation and reach the
+        # child prompt as an explicit override block.
+        child_prompt = (registry.task_dir(child_id, str(self.project)) / 'prompt.txt').read_text(encoding='utf-8')
+        self.assertIn('整改补充：避免复述原提示词的措辞陷阱，仅修改 a.py。', child_prompt)
         same = self.client.call('brain_rework', {
             'request_id': 'loop-rework', 'parent_task_id': task_id})
         self.assertEqual(payload(same)['task']['task_id'], child_id)

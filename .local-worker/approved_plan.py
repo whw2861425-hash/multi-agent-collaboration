@@ -70,6 +70,14 @@ def _definition(conn,goal):
             'stages':[{k:r[k] for k in FIELDS} for r in rows]}
 
 
+def _endpoint_access_mode(controls,engine):
+    # Read the endpoint's own saved access switch. Antigravity runs tasks in an
+    # isolated workspace and has no project/full toggle of its own yet; without
+    # a declared mode the plan freezes 'unknown' instead of reading ZCode.
+    mode=controls['endpoints'][engine].get('access_mode')
+    return mode if mode in ('project','full') else 'unknown'
+
+
 def _context(definition):
     import execution_endpoints
     import execution_engines
@@ -93,7 +101,9 @@ def _context(definition):
         if engine not in execution_endpoints.IDS:raise ValueError('该执行端不支持自动阶段计划')
         mode=(endpoint_access.saved(engine) if engine in ('pi','dsh') else
               workbuddy_native_tools.access_mode() if engine=='workbuddy' else
-              'project' if engine=='codex' else zcode_worker.configuration()['access_mode'])
+              'project' if engine=='codex' else
+              _endpoint_access_mode(controls,engine) if engine=='antigravity' else
+              zcode_worker.configuration()['access_mode'])
         selected[stage['id']]={'model_id':model_id,'model_name':model.get('name',model_id),'engine':engine,
                               'access_mode':mode,'model_digest':digest({k:model.get(k) for k in MODEL_FIELDS}),
                               'endpoint_digest':digest({k:v for k,v in controls['endpoints'][engine].items() if k!='enabled'})}

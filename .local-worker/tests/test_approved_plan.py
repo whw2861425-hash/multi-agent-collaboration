@@ -212,6 +212,37 @@ class PlanTests(unittest.TestCase):
             self.assertNotEqual(first['digest'],later['digest'])
         self.assertEqual(self.sent,[])
 
+    def test_antigravity_plan_context_reads_its_own_endpoint_and_never_zcode(self):
+        # Exercise the unmocked context builder: an Antigravity stage freezes its
+        # own endpoint row (no declared access switch stays 'unknown') and never
+        # falls back into the ZCode configuration.  A stubbed zcode_worker makes
+        # any fallback read fail loudly without importing the real module.
+        registry.write_json(registry.REGISTRY,{'default_model':'agy','models':[
+            {'id':'agy','name':'AGY fixture','provider':'antigravity','model':'fixture-agy','enabled':True,
+             'default_agent':'antigravity','max_input_tokens':32768,'max_output_tokens':4096}]})
+        stage=stages.add_stage(self.goal,'AGY','Implement AGY',depends_on=[],acceptance=['Works'],
+                               fixed_model='agy',kind='chat',project=self.project)['id']
+        import execution_endpoints
+        import types as types_module
+        calls=[]
+        def refuse_configuration():
+            calls.append('configuration')
+            raise AssertionError('Antigravity 计划上下文不得读取 ZCode 配置')
+        stub=types_module.ModuleType('zcode_worker')
+        stub.configuration=refuse_configuration
+        definition={'goal':{'id':self.goal,'title':'Goal','objective':'Deliver a small feature','project':self.project},
+                    'stages':[{'id':stage,'title':'AGY','candidates':[],'fixed_model':'agy','kind':'chat'}]}
+        with patch.dict(sys.modules,{'zcode_worker':stub}):
+            document=REAL_CONTEXT(definition)
+        controls=execution_endpoints.snapshot()
+        self.assertEqual(document['models'][stage]['engine'],'antigravity')
+        self.assertEqual(document['models'][stage]['access_mode'],'unknown')
+        self.assertEqual(document['models'][stage]['endpoint_digest'],
+                         plans.digest({k:v for k,v in controls['endpoints']['antigravity'].items() if k!='enabled'}))
+        self.assertEqual(document['models'][stage]['model_digest'],
+                         plans.digest({k:registry.read_registry()['models'][0].get(k) for k in plans.MODEL_FIELDS}))
+        self.assertEqual(calls,[])
+
     def test_real_controller_queue_and_atomic_plan_claim_without_model_calls(self):
         import panel_server as panel
         import pi_worker
