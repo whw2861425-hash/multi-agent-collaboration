@@ -648,7 +648,7 @@ def _run(name, arguments):
         return _ok(_call('plan_'+action,{k:v for k,v in arguments.items() if k!='action'}),
                    '已返回原计划操作结果；草案不等于用户批准，执行完成不等于独立验收。')
     if name == TOOL_REWORK:
-        _strict(arguments, ('request_id', 'parent_task_id'), 'rework')
+        _strict(arguments, ('request_id', 'parent_task_id', 'instructions'), 'rework')
         result=_call('rework', arguments)
         if probe_available():result={**result,'completion_wait':{'tool':TOOL_WAIT,'action':'start',
             'task_ids':[(result.get('task') or {}).get('task_id')],

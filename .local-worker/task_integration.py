@@ -382,7 +382,9 @@ def integrate_tasks(project, task_ids, *, name, checks, authority=None, request_
                           'check_failed':'联合检查未通过，集成成果未被接受。'}[code]}
             result['queue']['completion'] = {'schema': 1,
                 'result_sha256': completion_digest(result), 'recorded_at': registry.now()}
-        registry.write_json(project/'.model-desk/integrations'/(name+'.json'),result)
+        file = project/'.model-desk/integrations'/(name+'.json')
+        with registry.file_lock(file.with_suffix('.lock')):
+            registry.write_json(file,result)
         return result
     finally:
         if lease['acquired']:

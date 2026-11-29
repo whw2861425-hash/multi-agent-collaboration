@@ -372,11 +372,13 @@ def _job(temp, install, action, identity, timeout, *, kind='chat', work=None):
 
 
 @contextmanager
-def _temporary_profile(prefix):
+def _temporary_profile(prefix, preserve=None):
     temp = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
     try:
         yield temp
     finally:
+        if preserve is not None and preserve():
+            return
         # agy transcripts can exceed MAX_PATH even when the profile root fits.
         root = str(temp)
         if os.name == 'nt':
@@ -713,7 +715,10 @@ def _run_task(run, state, model):
             if not ready['ready']:
                 raise ValueError(ready['message'])
             install = installation()
-            with _temporary_profile('modeldesk-agy-task-') as temp:
+            with _temporary_profile(
+                    'modeldesk-agy-task-',
+                    preserve=lambda: (native.get('cleanup') == 'unknown'
+                                      and native.get('prompt_attempted') is True)) as temp:
                 job = _job(temp, install, 'task', state['id'], state['timeout'], kind=task_kind, work=work)
                 job.update(edit_policy)
                 job['files'] = _context_files(state, Path(job['cwd'])) if task_kind == 'chat' else []
@@ -728,6 +733,10 @@ def _run_task(run, state, model):
                                     antigravity_thought_receipt=dict(native['thought_level']),
                                     antigravity=dict(native), execution_evidence=tracker.snapshot())
                 code = _drive(job, temp, on_event)
+                native['prompt_attempted'] |= (run / ATTEMPT).exists()
+                if native.get('cleanup') == 'unknown' and native['prompt_attempted']:
+                    native['recovery_dir'] = str(temp)
+                    registry.patch_task(run, antigravity=dict(native))
             native['prompt_attempted'] |= (run / ATTEMPT).exists()
             native['outcome_unknown'] = bool(native['prompt_attempted'] and result.get('outcome_unknown', True))
             thought_receipt = native.get('thought_level') or {}

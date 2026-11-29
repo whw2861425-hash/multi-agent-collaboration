@@ -57,6 +57,10 @@ class DesktopTests(unittest.TestCase):
         self.commands = []
         self.addCleanup(mock.patch.stopall)
         self.probe = mock.patch.object(setup, 'probe_dsh', return_value={'version': setup.SUPPORTED_DSH, 'cli': 'fake-native-cli.js'}).start()
+        # Uninstall verifies the official entry on its own; keep the fixture's
+        # synthetic receipt record accepted without a real DSH resources layout.
+        self.uninstall_probe = mock.patch.object(
+            setup, '_uninstall_probe', side_effect=lambda executable, host: host).start()
         self.controller = mock.patch.object(setup, 'controller_check', return_value={'brain_interface': True, 'task_mutation_authority': False}).start()
 
     def write_manifest(self, value):
@@ -335,46 +339,67 @@ class DesktopTests(unittest.TestCase):
         return root / 'resources' / 'app' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh-desktop-host' / 'lib' / 'cli.js'
 
     def test_uninstall_accepts_in_place_unpack_and_records_the_drift(self):
-        self.probe.stop()
         self.probe = mock.patch.object(setup, 'probe_dsh', return_value={
             'version': setup.SUPPORTED_DSH, 'cli': str(self.asar_cli(self.base))}).start()
         self.prepare()
         self.install()
+        resources = self.base / 'resources'
+        unpacked = self.unpacked_cli(self.base)
+        unpacked.parent.mkdir(parents=True)
+        unpacked.write_bytes(b'official cli entry')
+        manifest = resources / 'app' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh' / 'package.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(setup.json_bytes({'name': '@deepseek-ai/dsh', 'version': setup.SUPPORTED_DSH}))
+        # Uninstall verifies the official entry from the real filesystem; it
+        # must never parse the asar or call the workbench-side probe.
+        self.uninstall_probe = mock.patch.object(setup, '_uninstall_probe', ORIGINAL_UNINSTALL_PROBE).start()
+        self.probe = mock.patch.object(setup, 'probe_dsh',
+                                       side_effect=AssertionError('uninstall must not parse the asar')).start()
         plans = []
         def runner(plan, arguments):
             plans.append(copy.deepcopy(plan))
             self.runner(plan, arguments)
-        self.probe.stop()
-        self.probe = mock.patch.object(setup, 'probe_dsh', return_value={
-            'version': setup.SUPPORTED_DSH, 'cli': str(self.unpacked_cli(self.base))}).start()
         self.uninstall(runner)
         record = setup.receipt_for(self.folder)
         self.assertEqual(record['state'], 'uninstalled')
         self.assertEqual(record['host_drift'], {
-            'recorded_cli': str(self.asar_cli(self.base)), 'resolved_cli': str(self.unpacked_cli(self.base)),
+            'recorded_cli': str(self.asar_cli(self.base)), 'resolved_cli': str(unpacked),
             'version': setup.SUPPORTED_DSH})
-        self.assertEqual(plans[0]['host']['cli'], str(self.unpacked_cli(self.base)))
+        self.assertEqual(plans[0]['host']['cli'], str(unpacked))
         self.assertFalse(setup.has_ours(self.read_manifest()))
         self.assertIsNone(self.environment.value)
 
-    def test_uninstall_rejects_unpack_with_changed_version_or_install_root(self):
-        self.probe.stop()
+    def test_uninstall_rejects_changed_version_missing_entry_and_foreign_record(self):
         self.probe = mock.patch.object(setup, 'probe_dsh', return_value={
             'version': setup.SUPPORTED_DSH, 'cli': str(self.asar_cli(self.base))}).start()
         self.prepare()
         self.install()
-        self.probe.stop()
-        for resolved in ({'version': '9.9.9', 'cli': str(self.unpacked_cli(self.base))},
-                         {'version': setup.SUPPORTED_DSH, 'cli': str(self.asar_cli(self.base / 'elsewhere'))}):
-            self.probe = mock.patch.object(setup, 'probe_dsh', return_value=resolved).start()
-            with self.assertRaises(setup.SetupError):
-                self.uninstall()
-            self.probe.stop()
-        record = setup.receipt_for(self.folder)
-        self.assertEqual(record['state'], 'attention')
-        self.assertNotIn('host_drift', record)
+        self.uninstall_probe = mock.patch.object(setup, '_uninstall_probe', ORIGINAL_UNINSTALL_PROBE).start()
+        resources = self.base / 'resources'
+        unpacked = self.unpacked_cli(self.base)
+        manifest = resources / 'app' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh' / 'package.json'
+        manifest.parent.mkdir(parents=True)
+        unpacked.parent.mkdir(parents=True)
+        manifest.write_bytes(setup.json_bytes({'name': '@deepseek-ai/dsh', 'version': '9.9.9'}))
+        unpacked.write_bytes(b'official cli entry')
+        with self.assertRaises(setup.SetupError):
+            self.uninstall()
+        self.assertEqual(setup.receipt_for(self.folder)['state'], 'attention')
+        self.assertNotIn('host_drift', setup.receipt_for(self.folder))
         self.assertEqual(len(self.commands), 1)
         self.assertTrue(setup.has_ours(self.read_manifest()))
+        manifest.write_bytes(setup.json_bytes({'name': '@deepseek-ai/dsh', 'version': setup.SUPPORTED_DSH}))
+        unpacked.unlink()
+        with self.assertRaises(setup.SetupError):
+            self.uninstall()
+        self.assertEqual(setup.receipt_for(self.folder)['state'], 'attention')
+        with self.assertRaisesRegex(setup.SetupError, 'CLI 记录无效'):
+            setup._uninstall_probe(self.executable,
+                                   {'version': setup.SUPPORTED_DSH, 'cli': 'fake-native-cli.js'})
+        with self.assertRaisesRegex(setup.SetupError, 'CLI 记录无效'):
+            setup._uninstall_probe(self.executable,
+                                   {'version': setup.SUPPORTED_DSH,
+                                    'cli': str(self.asar_cli(self.base / 'elsewhere'))})
 
     def failed_without_package(self):
         self.prepare()
@@ -646,6 +671,43 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(result['installed'])
         self.assertFalse(result['ready'])
 
+    def test_check_reports_missing_preset_runtime_as_a_clear_setup_error(self):
+        # The 11-file installed copy does not ship preset_runtime; check must
+        # fail with the fixed diagnostic, never a bare ImportError.
+        self.prepare()
+        asar = self.base / 'resources' / 'app.asar'
+        asar.parent.mkdir(parents=True)
+        asar.write_bytes(b'fixture asar container, never parsed by check')
+        self.probe = mock.patch.object(setup, 'probe_dsh', ORIGINAL_PROBE_DSH).start()
+        with mock.patch.dict(sys.modules, {'preset_runtime': None}):
+            with self.assertRaisesRegex(setup.SetupError, 'preset_runtime'):
+                setup.check(self.folder)
+            error = StringIO()
+            with redirect_stderr(error):
+                code = setup.main(['check', '--directory', str(self.folder)])
+        self.assertEqual(code, 1)
+        self.assertIn('preset_runtime', error.getvalue())
+
+    def test_uninstall_runs_without_preset_runtime_and_trusted_asar_container(self):
+        # Installed-copy scenario: the receipt recorded the app.asar entry, the
+        # container still exists, and no workbench module is importable. The
+        # owned plugin is still removed through the official CLI.
+        self.probe = mock.patch.object(setup, 'probe_dsh', return_value={
+            'version': setup.SUPPORTED_DSH, 'cli': str(self.asar_cli(self.base))}).start()
+        self.prepare()
+        self.install()
+        asar = self.base / 'resources' / 'app.asar'
+        asar.parent.mkdir(parents=True)
+        asar.write_bytes(b'fixture asar container, never parsed by uninstall')
+        self.uninstall_probe = mock.patch.object(setup, '_uninstall_probe', ORIGINAL_UNINSTALL_PROBE).start()
+        self.probe = mock.patch.object(setup, 'probe_dsh',
+                                       side_effect=AssertionError('uninstall must not probe')).start()
+        with mock.patch.dict(sys.modules, {'preset_runtime': None}):
+            result = self.uninstall()
+        self.assertTrue(result['uninstalled'])
+        self.assertFalse(setup.has_ours(self.read_manifest()))
+        self.assertIsNone(self.environment.value)
+
     def test_controller_check_uses_unknown_read_only_context_and_disconnects(self):
         # Retain the original before setUp replaces the public helper.
         transport = mock.Mock()
@@ -841,6 +903,8 @@ class InstalledCopyTests(unittest.TestCase):
 
 
 ORIGINAL_CONTROLLER_CHECK = setup.controller_check
+ORIGINAL_PROBE_DSH = setup.probe_dsh
+ORIGINAL_UNINSTALL_PROBE = setup._uninstall_probe
 
 if __name__ == '__main__':
     unittest.main()

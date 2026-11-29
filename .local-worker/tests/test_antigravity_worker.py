@@ -23,6 +23,20 @@ import runtime_paths
 
 
 class AntigravityWorkerTests(unittest.TestCase):
+    def test_temporary_profile_preserves_only_when_requested(self):
+        keep = {'value': False}
+        with agy._temporary_profile('modeldesk-agy-test-', preserve=lambda: keep['value']) as kept:
+            Path(kept, 'marker').write_text('x', encoding='utf-8')
+            keep['value'] = True
+        try:
+            self.assertTrue(kept.is_dir())
+            self.assertTrue((kept / 'marker').is_file())
+        finally:
+            shutil.rmtree(kept, ignore_errors=True)
+        with agy._temporary_profile('modeldesk-agy-test-') as removed:
+            path = removed
+        self.assertFalse(path.exists())
+
     def _recovery_fixture(self, root, **task_overrides):
         project = root / 'project'
         run = project / '.model-desk/runs/fixture'

@@ -94,7 +94,11 @@ def find_pwsh() -> str:
 
 # --------------------------------------------------------------------- validation
 
-_SAFE_SEGMENT = r"[A-Za-z0-9_-]+"
+# Dots stay allowed inside one segment (model ids like "codex-gpt-5.4"); a
+# "." or ".." segment (followed by "/" or the path end) cannot match, an empty
+# segment needs no character, and slashes/backslashes stay impossible in the
+# character class.
+_SAFE_SEGMENT = r"(?!\.\.?(?:/|$))[A-Za-z0-9_.-]+"
 _SAFE_PATH = re.compile(r"/api/[A-Za-z0-9_./-]+")
 _GET_EXACT = frozenset({
     "/api/state", "/api/workflow", "/api/codex-usage", "/api/session", "/api/reviews",
@@ -115,7 +119,8 @@ _POST_EXACT = frozenset({
     "/api/db/compact", "/api/project-map", "/api/integrations",
 })
 _POST_INTEGRATION = re.compile(rf"^/api/integrations/{_INTEGRATION_NAME}/(resume|cancel|reconcile)$")
-_POST_MODEL = re.compile(rf"^/api/models/{_SAFE_SEGMENT}/(save|delete|test|default|balance|thinking)$")
+_POST_MODEL = re.compile(
+    rf"^/api/models/{_SAFE_SEGMENT}/(save|delete|test|default|balance|thinking|agent-default)$")
 _POST_ENDPOINT = re.compile(
     r"^/api/execution-endpoints/(" + "|".join(map(re.escape, execution_engines.AGENTS)) + r")$"
 )

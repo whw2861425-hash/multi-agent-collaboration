@@ -1,7 +1,7 @@
 {
   "project": "多agent协作",
   "license": "MIT",
-  "release_date": "2026-11-28",
+  "release_date": "2026-11-29",
   "scope": "Git source blob bytes, before line-ending conversion. Use git -c core.autocrlf=false archive for matching archive bytes. Excludes this manifest, local backups and ignored runtime data.",
   "files": [
     {
@@ -21,8 +21,8 @@
     },
     {
       "path": ".local-worker/agent-runtime/antigravity-native-guard.cjs",
-      "sha256": "19c3cf373127c8ae66f698475e3536e6b14f172db4a789de069fbbbf3841e725",
-      "bytes": 13280
+      "sha256": "3850064e007a82e87913fa1926d4d61817b7e6e7340f2dc69dfcf0c6284eb9b0",
+      "bytes": 14064
     },
     {
       "path": ".local-worker/agent-runtime/candidates/protected-root-resolution.cjs",
@@ -141,13 +141,13 @@
     },
     {
       "path": ".local-worker/antigravity_worker.py",
-      "sha256": "06edd8c5d9269daf79aedb4952c975c399266a98df6414b84d057c874d43b0fe",
-      "bytes": 40054
+      "sha256": "1ba6b20c4b1cbd7742666f93129560ad7a3119e14bc4d58b82710a6319ae2991",
+      "bytes": 40596
     },
     {
       "path": ".local-worker/approved_plan.py",
-      "sha256": "1698d03688c15613694667c24c4fa69f2aff5623bafb8faddcda6e0ea042edae",
-      "bytes": 27881
+      "sha256": "68bd6e05ab2a3c716288d8800e7b5b89eb935490540ebc642f0a0a046c4f735c",
+      "bytes": 28378
     },
     {
       "path": ".local-worker/brain_context.py",
@@ -166,8 +166,8 @@
     },
     {
       "path": ".local-worker/brain_mcp_server.py",
-      "sha256": "127c94443c235ca77315b8ed90f6c32e1bb743ce8dd6922bdd5b8ef2cef2cb88",
-      "bytes": 50211
+      "sha256": "24f6aaf7b2409e793d98b98bb073a15b3bd39ac5ad809dd2b7f9614c8a5e20ec",
+      "bytes": 50227
     },
     {
       "path": ".local-worker/brain_plan.py",
@@ -256,8 +256,8 @@
     },
     {
       "path": ".local-worker/dsh_brain_desktop.py",
-      "sha256": "eadbd1409a1b4065dfc1b815a6bd55b892a0ed01d82823409aef64efd92f8f8f",
-      "bytes": 40215
+      "sha256": "4122fad455ed2e152c7e440fcce9cb52d06091137cd5c8b9ddc019224afa44d9",
+      "bytes": 42579
     },
     {
       "path": ".local-worker/dsh_brain_install_helper.py",
@@ -586,8 +586,8 @@
     },
     {
       "path": ".local-worker/task_integration.py",
-      "sha256": "22a0128e4761207e6da6ad22316d9120f1dee2b124c0da658756fcc161224b6b",
-      "bytes": 21583
+      "sha256": "f873359db7821fc6a6b36aa5028d3d56203764eb50c642e735c5376c5a029359",
+      "bytes": 21667
     },
     {
       "path": ".local-worker/task_leases.py",
@@ -716,8 +716,8 @@
     },
     {
       "path": ".local-worker/tests/test_antigravity_commands.cjs",
-      "sha256": "3085ca97a8eb9997dddea3c89fa8ae5bb7d3e5f9d41bdb4cc3f3d7e9d8ac9e6d",
-      "bytes": 7447
+      "sha256": "4d58c74b60200245d1cb8b90ee0c2ea3a19ce2f6a959a880022f27b7ad0e8d32",
+      "bytes": 10053
     },
     {
       "path": ".local-worker/tests/test_antigravity_mcp_app.py",
@@ -726,13 +726,13 @@
     },
     {
       "path": ".local-worker/tests/test_antigravity_worker.py",
-      "sha256": "e0d2a79f9e42216f15268fcab0bc90f20dabede4049fc86091b8abb9d5e7e282",
-      "bytes": 40057
+      "sha256": "bc9e801f12c107cf145cccd982fef9b2db24fd024f4adb849aadd2093405c124",
+      "bytes": 40678
     },
     {
       "path": ".local-worker/tests/test_approved_plan.py",
-      "sha256": "48c809d3b5c2022534dee04ec51b36c06d7383935267a6d586dc7596ee2f98f4",
-      "bytes": 18718
+      "sha256": "a7f8755c34b984858066f0e5a210d65bdf5df40bc09f7e79df48c820bf09e551",
+      "bytes": 20898
     },
     {
       "path": ".local-worker/tests/test_approved_plan_http.py",
@@ -766,8 +766,8 @@
     },
     {
       "path": ".local-worker/tests/test_brain_mcp_server.py",
-      "sha256": "fdd536982b0890a9619e77913c2317f5f3e3f9bd8497a9cdbdac564eaf9eb9e4",
-      "bytes": 72667
+      "sha256": "21d6be0f10bb64cb226c2faa6afefecbcebe3f45b32dc69d2339ff39dea5de4e",
+      "bytes": 74234
     },
     {
       "path": ".local-worker/tests/test_brain_ownership.py",
@@ -836,8 +836,8 @@
     },
     {
       "path": ".local-worker/tests/test_completion_status.mjs",
-      "sha256": "edf7a079f01a240b2efd12250ec5479e94fe23c3e4c0b7c1e937442c114b5198",
-      "bytes": 3963
+      "sha256": "baccede94a6efe9a143acfd69ab367b2a3f44ac075323a27008cc67cfe35285a",
+      "bytes": 3960
     },
     {
       "path": ".local-worker/tests/test_completion_wait.py",
@@ -881,8 +881,8 @@
     },
     {
       "path": ".local-worker/tests/test_dsh_brain_desktop.py",
-      "sha256": "5a2063db9fcf71f996ec15cdcc0803a75a0cbccdec5cf9f053747d108855f5bf",
-      "bytes": 44618
+      "sha256": "f071d22ba1003f5e3ba630d7227cdf2970f343a8ad7cc2d3acee5808d6ede53c",
+      "bytes": 48745
     },
     {
       "path": ".local-worker/tests/test_dsh_brain_plugin.cjs",
@@ -1335,6 +1335,11 @@
       "bytes": 32867
     },
     {
+      "path": ".local-worker/tests/test_workbench_mcp_app.py",
+      "sha256": "29ff1a2e826e49d84c75975a6d0faa6cb88dbfcee91f5aa10ea26b061ea934b2",
+      "bytes": 4119
+    },
+    {
       "path": ".local-worker/tests/test_workbuddy_executor.py",
       "sha256": "6550e37b9318a1cf0827fe5994718b421305b692357ceff6d3e98a8a0e2596e9",
       "bytes": 16496
@@ -1436,8 +1441,8 @@
     },
     {
       "path": ".local-worker/workbench_mcp_app.py",
-      "sha256": "598d78144c713434d1803a3828a85fee2495af267b5b075f75441be4709f56d0",
-      "bytes": 21954
+      "sha256": "7650c938957c575b9db4fe5725958ed5368b46e4e5ab73bb4bbcddad9360e9cf",
+      "bytes": 22240
     },
     {
       "path": ".local-worker/workbuddy_executor.py",
@@ -1576,8 +1581,8 @@
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR.md",
-      "sha256": "c9f287f36c56123f47f20e2c60f20bc4598147983d4174bf3b89a33841e6f64d",
-      "bytes": 20649
+      "sha256": "5158301648d5731f91e48b0bc233aadab41a6c7243c09eb11ac851fc2f0cf0d2",
+      "bytes": 20841
     },
     {
       "path": "docs/ANTIGRAVITY_EXECUTOR_PLAN.md",
@@ -1871,8 +1876,8 @@
     },
     {
       "path": "integrations/dsh-brain/dsh_brain_desktop.py",
-      "sha256": "eadbd1409a1b4065dfc1b815a6bd55b892a0ed01d82823409aef64efd92f8f8f",
-      "bytes": 40215
+      "sha256": "4122fad455ed2e152c7e440fcce9cb52d06091137cd5c8b9ddc019224afa44d9",
+      "bytes": 42579
     },
     {
       "path": "integrations/dsh-brain/dsh_brain_plugin.py",
