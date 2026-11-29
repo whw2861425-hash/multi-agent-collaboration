@@ -10,8 +10,8 @@ const dshLabel=vm.runInNewContext(source.slice(start,end)+';completionWaitText',
 const now=Date.now();
 const base={status:'running',completion_wait:{id:'fixture',listener_status:'listening',phase:'waiting_execution',heartbeat_at:new Date(now).toISOString()}};
 assert.match(label(base,now),/正在等待/);
-assert.match(label({...base,status:'completed'},now),/待 GPT 独立验收/);
-assert.match(dshLabel({...base,status:'completed'},now),/待 DeepSeek 独立验收/);
+assert.match(label({...base,status:'completed'},now),/待主控独立验收/);
+assert.match(dshLabel({...base,status:'completed'},now),/待主控独立验收/);
 assert.doesNotMatch(label({...base,status:'completed'},now),/验收通过/);
 assert.match(label({...base,status:'completed',completion_wait:{...base.completion_wait,phase:'reviewing',listener_status:'received'}},now),/正在独立验收/);
 for(const state of ['accepted','final_accepted'])assert.match(label({...base,review:{state}},now),/任务已完成.*验收通过/);
